@@ -232,8 +232,6 @@ SOFTWARE.
     lon: SEOUL_LON,
   };
   const EXAMPLE_TEMP_C = 29; // 장면 버튼용
-  const EXAMPLE_ALARM_H = 6;
-  const EXAMPLE_ALARM_M = 30;
 
   // ── 천문 계산 (s_apps.h, s_faces.h) ──────────────────────────────────────
   function getDayOfYear(y, m, d) {
@@ -1612,11 +1610,38 @@ SOFTWARE.
     ctx.textBaseline = 'top';
     ctx.fillText(s, x + bdOX, y + bdOY);
   }
-  function drawIconBell(x, y, col) {
-    dot(x, y - 1, 3, col);
-    fillRect(x - 3, y - 1, 7, 3, col);
-    fillRect(x - 4, y + 2, 9, 1, col);
-    fillRect(x - 1, y + 3, 2, 2, col);
+  // ── 폰의 진짜 배터리. 브라우저가 알려 주지 않으면(아이폰 등) 그림을 숨긴다 ──
+  let batt = null;
+  function battInit() {
+    try {
+      if (typeof navigator === 'undefined' || !navigator.getBattery) return;
+      navigator.getBattery().then((b) => {
+        const up = () => {
+          batt = Number.isFinite(b.level) ? { pct: Math.round(b.level * 100), chg: !!b.charging } : null;
+          drawAccum = 1;
+        };
+        b.addEventListener('levelchange', up);
+        b.addEventListener('chargingchange', up);
+        up();
+      }).catch(() => {});
+    } catch (e) { /* 배터리를 몰라도 시계는 간다 */ }
+  }
+  function drawBattery() {
+    if (!batt) return;
+    drawTxt(batt.pct + '%', 135, 4, T.sub, 'right');
+    drawIconBattery(138, 4, batt.pct, T.sub);
+    if (batt.chg) { // 충전 중 번개
+      const bolt = [[147, 3], [142.6, 8.6], [145.6, 8.6], [144.4, 13], [149, 7.2], [146, 7.2]];
+      ctx.beginPath();
+      bolt.forEach(([x, y], i) => (i ? ctx.lineTo(x + bdOX, y + bdOY) : ctx.moveTo(x + bdOX, y + bdOY)));
+      ctx.closePath();
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = '#fff';
+      ctx.fill();
+    }
   }
   function drawIconBattery(x, y, pct, frameCol) {
     const fc = pct > 40 ? COL_OK : pct > 15 ? COL_WARN : COL_BAD;
@@ -1966,7 +1991,7 @@ SOFTWARE.
       if (i === 0) fillRect(x - 1, 6, 3, 4, T.pri);
       else fillRect(x, 8, 1, 1, T.dim);
     }
-    drawIconBattery(138, 4, 82, T.sub);
+    drawBattery();
     bdOX = 0; bdOY = SB;
   }
 
@@ -2284,17 +2309,7 @@ SOFTWARE.
     drawTxt(dateStr, 4, IY, T.sub);
     drawDegText(String(activeSceneKey === 'now' && !bdDemo ? (wxNow.temp === null ? '--' : wxNow.temp) : EXAMPLE_TEMP_C), 156, IY, T.sub);
 
-    // 상단 알람 예시 및 AM/PM
-    let alarmStr = '';
-    if (S.h24) {
-      alarmStr = `ALARM ${String(EXAMPLE_ALARM_H).padStart(2, '0')}:${String(EXAMPLE_ALARM_M).padStart(2, '0')}`;
-    } else {
-      let hh = EXAMPLE_ALARM_H % 12;
-      if (!hh) hh = 12;
-      alarmStr = `ALARM ${hh}:${String(EXAMPLE_ALARM_M).padStart(2, '0')}`;
-    }
-    drawIconBell(7, 7, T.sub);
-    drawTxt(alarmStr, 14, 4, T.sub);
+    // 상단 AM/PM
     if (!S.h24) drawTxt(t.hour < 12 ? 'AM' : 'PM', 156, 4, T.sub, 'right');
 
     // 숫자 막대 (빈 칸 고스트 -> 채워진 막대)
@@ -2496,6 +2511,7 @@ SOFTWARE.
     }
   }
   wxInit();
+  battInit();
   // 초기 실행 (기본값: 지금 시각)
   startRealTime();
   const initState = stepBuilder(0.016);
