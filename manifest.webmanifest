@@ -1,7 +1,7 @@
 {
   "id": "./",
-  "name": "인부 시계",
-  "short_name": "인부 시계",
+  "name": "열일 시계",
+  "short_name": "열일 시계",
   "description": "매 분 작은 인부가 숫자를 조립하는 시계",
   "lang": "ko",
   "start_url": "./",

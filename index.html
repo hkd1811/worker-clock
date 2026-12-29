@@ -2,14 +2,14 @@
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
-<title>인부 시계</title>
+<title>열일 시계</title>
 <meta name="description" content="매 분 작은 인부가 막대를 나르며 숫자를 직접 조립하는 시계. 진짜 날씨와 효과음이 함께 나옵니다.">
 <meta name="theme-color" content="#000000">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="인부 시계">
+<meta name="apple-mobile-web-app-title" content="열일 시계">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style>
@@ -40,7 +40,7 @@
 </style>
 </head>
 <body>
-<div class="stage"><canvas id="clockCanvas" width="1280" height="800" aria-label="인부 시계 화면"></canvas></div>
+<div class="stage"><canvas id="clockCanvas" width="1280" height="800" aria-label="열일 시계 화면"></canvas></div>
 <div id="hint">톡 누르면 소리가 나요</div>
 <button type="button" id="btnMenu" aria-label="설정" aria-expanded="false"><svg width="26" height="26" viewBox="0 0 26 26" stroke="#edf2ff" stroke-width="3" stroke-linecap="round"><path d="M5 7h16M5 13h16M5 19h16"/></svg></button>
 <div id="menu" role="dialog" aria-label="설정" hidden>
@@ -2017,7 +2017,7 @@ SOFTWARE.
   let wxAsk = 0;
   let wxSeq = 0, wxTimer = 0, wxNote = '';
 
-  // WMO 날씨 번호 → 인부 시계 날씨 (1 맑음, 2 이슬비, 3 비, 4 폭풍, 5 눈)
+  // WMO 날씨 번호 → 열일 시계 날씨 (1 맑음, 2 이슬비, 3 비, 4 폭풍, 5 눈)
   function wxFromCode(c) {
     if (c >= 95) return [4, '천둥번개'];
     if (c === 85 || c === 86 || (c >= 71 && c <= 77)) return [5, '눈'];
