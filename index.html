@@ -1482,14 +1482,14 @@ SOFTWARE.
   function bdWeatherStep(dt, wx) {
     bdBuildSurface();
     const snow = wx === 4;
-    const rate = wx === 1 ? 22 : wx === 2 ? 60 : wx === 3 ? 110 : wx === 4 ? 16 : 0;
+    const rate = wx === 1 ? 7 : wx === 2 ? 26 : wx === 3 ? 72 : wx === 4 ? 16 : 0;
     let spawn = rate * dt;
     while (spawn > 0) {
       if (spawn < 1 && frnd(0, 1) > spawn) break;
       spawn -= 1;
       for (let i = 0; i < bdDrops.length; i++) {
         if (!bdDrops[i].on) {
-          bdDrops[i] = { x: frnd(-10, W), y: frnd(-6, 4), vy: snow ? frnd(12, 20) : frnd(130, 165), ph: frnd(0, 6.28), on: true };
+          bdDrops[i] = { x: frnd(-10, W), y: frnd(-6, 4), vy: snow ? frnd(12, 20) : wx === 1 ? frnd(42, 54) : wx === 2 ? frnd(56, 72) : frnd(85, 108), ph: frnd(0, 6.28), on: true };
           break;
         }
       }
