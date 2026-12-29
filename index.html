@@ -5,6 +5,12 @@
 <title>인부 시계</title>
 <meta name="description" content="매 분 작은 인부가 막대를 나르며 숫자를 직접 조립하는 시계. 진짜 날씨와 효과음이 함께 나옵니다.">
 <meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="인부 시계">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style>
   * { box-sizing: border-box; }
@@ -2495,18 +2501,22 @@ SOFTWARE.
       let lock = null;
       const awake = async () => {
         try {
-          if (document.fullscreenElement && !document.hidden) lock = await navigator.wakeLock.request('screen');
+          const want = !document.hidden && (document.fullscreenElement || (installed && isWide()));
+          if (want) { if (!lock || lock.released) lock = await navigator.wakeLock.request('screen'); }
           else if (lock) { const l = lock; lock = null; await l.release(); }
         } catch (e) { /* 지원하지 않으면 폰 설정대로 */ }
       };
       // 폰을 눕히면 전체 화면, 세우면 원래대로 (컴퓨터는 제외)
       const mq = (q) => typeof matchMedia === 'function' && matchMedia(q).matches;
+      // 홈 화면에 설치해 연 경우: 이미 전체 화면이라 요청하지 않는다 → 브라우저 안내도 안 뜬다
+      const installed = mq('(display-mode: fullscreen)') || mq('(display-mode: standalone)') || navigator.standalone === true;
       let left = false; // 눕힌 채로 직접 빠져나갔으면 다시 돌릴 때까지 붙잡지 않는다
       const isWide = () => {
         const o = screen.orientation;
         return o && o.type ? o.type.startsWith('landscape') : mq('(orientation: landscape)');
       };
       const fit = () => {
+        if (installed) { awake(); return; }
         if (!root.requestFullscreen || !mq('(pointer: coarse)')) return;
         try {
           let p = null;
@@ -2518,6 +2528,7 @@ SOFTWARE.
       if (screen.orientation && screen.orientation.addEventListener) screen.orientation.addEventListener('change', fit);
       else window.addEventListener('orientationchange', fit);
       canvas.addEventListener('click', fit);
+      if (installed) awake();
       document.addEventListener('fullscreenchange', () => {
         if (!document.fullscreenElement && isWide()) left = true;
         awake();
