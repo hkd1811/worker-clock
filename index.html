@@ -1,0 +1,2563 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>인부 시계</title>
+<meta name="description" content="매 분 작은 인부가 막대를 나르며 숫자를 직접 조립하는 시계. 진짜 날씨와 효과음이 함께 나옵니다.">
+<meta name="theme-color" content="#000000">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #000; color: #edf2ff; overflow: hidden;
+    font: 17px/1.4 -apple-system, "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  body { color-scheme: dark; }
+  .stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  /* 그림 1280 중 가운데 1000 이 시계. 폰 폭에는 시계만 꽉 차게, 높이는 넘치지 않게 */
+  #clockCanvas { flex: none; width: min(128vw, 160vh); width: min(128vw, 160dvh); aspect-ratio: 1280 / 800; cursor: pointer; touch-action: manipulation; }
+  button, select { font: inherit; font-weight: 600; color: #edf2ff; background: #1a2247; border: 1px solid #3a4883; border-radius: 10px; min-height: 52px; padding: 8px 12px; min-width: 0; }
+  button { cursor: pointer; touch-action: manipulation; }
+  button:focus-visible, select:focus-visible { outline: 3px solid #ffc61e; }
+  button.active { border-color: #ffc61e; }
+  #btnMenu { position: fixed; right: 10px; bottom: 10px; z-index: 3; width: 48px; height: 48px; min-height: 0; padding: 0; background: #0b1026; opacity: .6; }
+  #btnMenu svg { display: block; margin: auto; }
+  #hint { position: fixed; left: 0; right: 0; bottom: 22px; padding: 0 64px; text-align: center; color: #c9d3f2; pointer-events: none; transition: opacity .5s; }
+  #hint.off { opacity: 0; }
+  @media (orientation: landscape) { #hint { bottom: auto; top: 32%; } }
+  #menu { position: fixed; z-index: 4; left: 50%; bottom: 0; transform: translateX(-50%); width: min(520px, 100%); max-height: 100%; overflow-y: auto;
+    padding: 14px; background: #0d132c; border: 1px solid #2f3b6e; border-bottom: 0; border-radius: 16px 16px 0 0; }
+  #menu[hidden] { display: none; }
+  .grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; }
+  .wide { grid-column: 1 / -1; }
+  #wxText { margin: 0 0 10px; }
+  .src { margin: 10px 0 0; font-size: 15px; color: #a9b7dc; text-align: center; }
+  .src a { color: inherit; }
+</style>
+</head>
+<body>
+<div class="stage"><canvas id="clockCanvas" width="1280" height="800" aria-label="인부 시계 화면"></canvas></div>
+<div id="hint">톡 누르면 소리가 나요</div>
+<button type="button" id="btnMenu" aria-label="설정" aria-expanded="false"><svg width="26" height="26" viewBox="0 0 26 26" stroke="#edf2ff" stroke-width="3" stroke-linecap="round"><path d="M5 7h16M5 13h16M5 19h16"/></svg></button>
+<div id="menu" role="dialog" aria-label="설정" hidden>
+  <p id="wxText">서울 날씨를 받는 중…</p>
+  <div class="grid">
+    <button type="button" id="btnSound">🔊 소리 켜기</button>
+    <button type="button" id="btnVol">소리 크기: 보통</button>
+    <select id="selPlace" class="wide" aria-label="날씨 지역"></select>
+    <button type="button" id="btnColor">막대 색: 노랑</button>
+    <button type="button" id="btnH24">12·24시간: 24시간</button>
+    <button type="button" id="btnFull">전체 화면</button>
+    <button type="button" id="btnClose">닫기</button>
+  </div>
+  <p class="src">원작: Sulphon by Ishaan (MIT 라이선스)<br>날씨: <a href="https://open-meteo.com/">Open-Meteo.com</a></p>
+</div>
+
+<script>
+/*
+MIT License
+
+Copyright (c) 2026 Ishaan (Sulphon)
+Copyright (c) 2026 Julian Wingert (ES3C28P port, tests, tooling)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+(() => {
+  'use strict';
+
+  // ── 상수 (s_core.h, s_builder.h) ─────────────────────────────────────────
+  const W = 160;
+  const H = 128;
+  const SB = 16;
+  const CH = H - SB; // 112
+  const PI = Math.PI;
+  const DEG2RAD = PI / 180;
+  const RAD2DEG = 180 / PI;
+
+  // 서울 기준 좌표 및 시간대 (UTC+9)
+  const SEOUL_LAT = 37.5665;
+  const SEOUL_LON = 126.9780;
+  const SEOUL_OFFSET_S = 9 * 3600;
+
+  const BD_GY = 92;
+  const BD_DW = 25;
+  const BD_DH = 45;
+  const BD_TOP = BD_GY - BD_DH; // 47
+  const BD_BL = 6.0;
+  const BD_BW = 5.0;
+  const BD_DX = [4, 34, 73, 103];
+  const BD_COLX = 66;
+  const BD_CX0 = 134;
+  const BD_CX1 = 156;
+  const BD_CTOP = BD_GY - 13; // 79
+  const BD_CCX = 145;
+  const BD_FETCH = 129;
+  const BD_G = 720;
+  const BD_MASK = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0x40];
+
+  const L_AUTO = 0, L_STAND = 1, L_WALK = 2, L_AIR = 3, L_FRONT = 4, L_CROSS = 5, L_TAP = 6, L_SIT = 7, L_LIE = 8;
+  const E_NONE = 0, E_CLOSED = 1, E_HAPPY = 2, E_WIDE = 3;
+  const A_WALK = 1, A_REACH = 2, A_THROW = 3, A_FETCH = 4, A_WAIT = 5, A_WATCH = 6, A_WAVE = 7, A_YAY = 8,
+        A_STRETCH = 9, A_LOOK = 10, A_LEAN = 11, A_POLISH = 12, A_SIT = 13, A_HOP = 14, A_SLEEP = 15,
+        A_GETUP = 16, A_STARTLE = 17, A_UMB = 18, A_KITE = 19, A_PLANE = 20, A_FIRE = 21;
+  const F_IDLE = 1, F_PRE = 2, F_TAP = 4;
+  const B_AWAY = 0, B_FLY = 1, B_PERCH = 2, B_FLEE = 3;
+  const PK_DIGIT = 0, PK_CRATE = 1, PK_HAT = 2;
+
+  const DAYS_EN = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+  const MONTHS_EN = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+  // 원작 bdDemoNext 장면 배열 (그대로 유지)
+  // 주의: scene_idx 0..8 -> wx: 1=clear, 2=drizzle, 3=rain, 4=storm, 5=snow
+  const BD_SCENES = [
+    { h: 10, m: 14, s: 42, wx: 1, dur: 35, extra: 0 }, // 1 평범한 1분
+    { h: 19, m: 59, s: 40, wx: 1, dur: 50, extra: 0 }, // 2 19:59→20:00
+    { h: 14, m: 22, s: 45, wx: 3, dur: 40, extra: 0 }, // 3 비
+    { h:  8, m:  9, s: 35, wx: 5, dur: 45, extra: 0 }, // 4 눈
+    { h: 11, m: 31, s:  5, wx: 1, dur: 25, extra: 1 }, // 5 연날리기 (원작 순서)
+    { h: 11, m: 31, s:  5, wx: 1, dur: 25, extra: 2 }, // 6 새
+    { h: 11, m: 31, s:  5, wx: 1, dur: 12, extra: 3 }, // 7 종이비행기
+    { h: 17, m: 45, s: 40, wx: 4, dur: 30, extra: 0 }, // 8 폭풍
+    { h: 23, m: 40, s: 45, wx: 1, dur: 35, extra: 0 }, // 9 한밤중
+  ];
+
+  // 화면 버튼 index -> 원작 BD_SCENES index 매핑
+  const BTN_TO_SCENE = [0, 1, 2, 3, 7, 4, 5, 6, 8];
+
+  // ── RGB565 색상 도우미 (s_core.h, s_faces.h) ────────────────────────────
+  function C565(r, g, b) {
+    return (((r & 0xF8) << 8) | ((g & 0xFC) << 3) | ((b & 0xFF) >> 3)) & 0xFFFF;
+  }
+  const COL_OK = C565(60, 230, 120);
+  const COL_WARN = C565(255, 180, 40);
+  const COL_BAD = C565(255, 70, 70);
+  const COL_BLACK = 0x0000;
+  const COL_WHITE = 0xFFFF;
+
+  // 원작 THEMES 중 영상에 나온 색 (Solar 가 기본)
+  const THEMES = [
+    { name: '노랑', bgTop: C565(0, 0, 6), bgBot: C565(4, 4, 20), card: C565(18, 18, 38), cardHi: C565(38, 38, 66),
+      pri: C565(255, 198, 30), acc: C565(70, 192, 255), txt: COL_WHITE, sub: C565(142, 152, 192), dim: C565(50, 56, 88) },
+    { name: '하늘', bgTop: C565(6, 10, 30), bgBot: C565(22, 6, 44), card: C565(24, 30, 62), cardHi: C565(44, 52, 96),
+      pri: C565(0, 220, 255), acc: C565(200, 120, 255), txt: COL_WHITE, sub: C565(150, 165, 205), dim: C565(60, 70, 110) },
+  ];
+  let themeIdx = 0;
+  const T = { ...THEMES[0] };
+
+  function blend565(fg, bg, a) {
+    const aa = a & 0xFF;
+    const f = (fg | ((fg << 16) >>> 0)) & 0x07E0F81F;
+    const b = (bg | ((bg << 16) >>> 0)) & 0x07E0F81F;
+    const diff = (f - b) >>> 0;
+    const r = ((Math.imul(diff, aa >> 3) >>> 5) + b) & 0x07E0F81F;
+    return (r | (r >>> 16)) & 0xFFFF;
+  }
+  function mixc(fg, bg, a) {
+    return blend565(fg, bg, Math.max(0, Math.min(255, a | 0)));
+  }
+  function c565ToRGB(c) {
+    const r5 = (c >> 11) & 0x1F;
+    const g6 = (c >> 5) & 0x3F;
+    const b5 = c & 0x1F;
+    return [
+      (r5 << 3) | (r5 >> 2),
+      (g6 << 2) | (g6 >> 4),
+      (b5 << 3) | (b5 >> 2),
+    ];
+  }
+  function css(c, alpha = 1) {
+    const [r, g, b] = c565ToRGB(c);
+    if (alpha >= 0.999) return `rgb(${r},${g},${b})`;
+    return `rgba(${r},${g},${b},${alpha.toFixed(4)})`;
+  }
+  function constrain(v, a, b) {
+    return v < a ? a : v > b ? b : v;
+  }
+  function bgAt(yAbs) {
+    const a = constrain(Math.trunc((yAbs * 255) / (H - 1)), 0, 255);
+    return mixc(T.bgBot, T.bgTop, a);
+  }
+  function bgv(y) {
+    return bgAt(y + SB);
+  }
+  function bdBg(y) {
+    return bgv(y);
+  }
+
+  // ── 난수 / 수학 도우미 ───────────────────────────────────────────────────
+  let rngState = 0x12345678;
+  function randInt(n) {
+    if (n <= 0) return 0;
+    if (typeof window !== 'undefined' && typeof Math.random === 'function') {
+      return Math.floor(Math.random() * n);
+    }
+    rngState = (Math.imul(rngState, 1664525) + 1013904223) >>> 0;
+    return Math.floor((rngState / 0x100000000) * n);
+  }
+  function random(a, b) {
+    if (b === undefined) return randInt(a);
+    return a + randInt(b - a);
+  }
+  function frnd(a, b) {
+    return a + ((b - a) * random(10001)) / 10000;
+  }
+  function bdCl(v, a, b) {
+    return v < a ? a : v > b ? b : v;
+  }
+  function fmodf(a, b) {
+    return a % b;
+  }
+  function lroundf(v) {
+    return Math.sign(v) * Math.floor(Math.abs(v) + 0.5);
+  }
+
+  // ── 설정 & 예시 상태 ─────────────────────────────────────────────────────
+  const S = {
+    h24: true,
+    lat: SEOUL_LAT,
+    lon: SEOUL_LON,
+  };
+  const EXAMPLE_TEMP_C = 29; // 장면 버튼용
+  const EXAMPLE_ALARM_H = 6;
+  const EXAMPLE_ALARM_M = 30;
+
+  // ── 천문 계산 (s_apps.h, s_faces.h) ──────────────────────────────────────
+  function getDayOfYear(y, m, d) {
+    const start = Date.UTC(y, 0, 1);
+    const cur = Date.UTC(y, m, d);
+    return Math.floor((cur - start) / 86400000);
+  }
+  function sunEventUT(doy, lat, lon, rising, zenith = 90.833) {
+    const lngH = lon / 15;
+    const t = doy + ((rising ? 6 : 18) - lngH) / 24;
+    const M = 0.9856 * t - 3.289;
+    const L = fmodf(M + 1.916 * Math.sin(M * DEG2RAD) + 0.020 * Math.sin(2 * M * DEG2RAD) + 282.634 + 720, 360);
+    let RA = fmodf(Math.atan(0.91764 * Math.tan(L * DEG2RAD)) * RAD2DEG + 720, 360);
+    RA += Math.floor(L / 90) * 90 - Math.floor(RA / 90) * 90;
+    RA /= 15;
+    const sinD = 0.39782 * Math.sin(L * DEG2RAD);
+    const cosD = Math.cos(Math.asin(sinD));
+    const cosH = (Math.cos(zenith * DEG2RAD) - sinD * Math.sin(lat * DEG2RAD)) / (cosD * Math.cos(lat * DEG2RAD));
+    if (cosH > 1 || cosH < -1) return -1;
+    const Hh = (rising ? 360 - Math.acos(cosH) * RAD2DEG : Math.acos(cosH) * RAD2DEG) / 15;
+    const Tt = Hh + RA - 0.06571 * t - 6.622;
+    return fmodf(Tt - lngH + 48, 24);
+  }
+  function sunToday(tInfo) {
+    const off = SEOUL_OFFSET_S / 3600;
+    const loc = (ut) => (ut < 0 ? -1 : Math.trunc(fmodf(ut + off + 48, 24) * 60));
+    const doy = tInfo.yday + 1;
+    const rise = loc(sunEventUT(doy, S.lat, S.lon, true));
+    const set = loc(sunEventUT(doy, S.lat, S.lon, false));
+    return { rise, set };
+  }
+  function solarElevAt(hLocal, yday) {
+    const hr = hLocal - SEOUL_OFFSET_S / 3600;
+    const g = ((2 * PI) / 365) * (yday + (hr - 12) / 24);
+    const eqt = 229.18 * (0.000075 + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g) - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
+    const decl = 0.006918 - 0.399912 * Math.cos(g) + 0.070257 * Math.sin(g) - 0.006758 * Math.cos(2 * g) + 0.000907 * Math.sin(2 * g);
+    const ha = ((hr * 60 + eqt + 4 * S.lon) / 4 - 180) * DEG2RAD;
+    const la = S.lat * DEG2RAD;
+    return Math.asin(Math.sin(la) * Math.sin(decl) + Math.cos(la) * Math.cos(decl) * Math.cos(ha)) * RAD2DEG;
+  }
+  function moonPhase(epochSec) {
+    const days = epochSec / 86400 + 2440587.5 - 2451550.26;
+    let p = (days / 29.530588853) % 1;
+    if (p < 0) p += 1;
+    return p;
+  }
+
+  // ── 슬롯 좌표 ────────────────────────────────────────────────────────────
+  function bdSlot(d, s) {
+    const x0 = BD_DX[d];
+    const cx = x0 + BD_DW / 2;
+    const L = x0 + 2.5;
+    const R = x0 + BD_DW - 2.5;
+    const V = PI / 2;
+    switch (s) {
+      case 0: return { x: cx, y: BD_TOP + 2.5, ang: 0 };
+      case 1: return { x: R, y: BD_TOP + 12.5, ang: V };
+      case 2: return { x: R, y: BD_TOP + 32.5, ang: V };
+      case 3: return { x: cx, y: BD_TOP + 42.5, ang: 0 };
+      case 4: return { x: L, y: BD_TOP + 32.5, ang: V };
+      case 5: return { x: L, y: BD_TOP + 12.5, ang: V };
+      default: return { x: cx, y: BD_TOP + 22.5, ang: 0 };
+    }
+  }
+
+  // ── 월드 상태 (s_builder.h) ──────────────────────────────────────────────
+  const bdSlots = new Uint8Array(28);
+  const bdTgt = new Int8Array(4);
+  const bdNxt = new Int8Array(4);
+  const bdClaims = new Int8Array(28).fill(-1);
+  let bdSeenMs = 0;
+  let bdClock = 0;
+  let bdCrateKick = 0;
+  let bdFlash = 0;
+  let bdMin = 0;
+  let bdHour = 0;
+  let bdFireHour = -1;
+  let bdWxMode = 1; // 기본 맑음 (예시), 버튼으로 변경
+  let bdBuilt = false;
+
+  const bdFly = Array.from({ length: 4 }, () => ({ x: 0, y: 0, ang: 0, vx: 0, vy: 0, va: 0, t: 0, T: 0, on: false }));
+  const bdP = Array.from({ length: 96 }, () => ({ x: 0, y: 0, vx: 0, vy: 0, t: 0, life: 0, g: 0, k: 0, col: 0 }));
+  const bdDrops = Array.from({ length: 48 }, () => ({ x: 0, y: 0, vy: 0, ph: 0, on: false }));
+  const bdRk = Array.from({ length: 3 }, () => ({ x: 0, y: 0, vx: 0, vy: 0, on: false, col: 0 }));
+  const bdSurf = new Int16Array(W);
+  const bdSnowD = new Float32Array(W);
+  const bdSnowY = new Int16Array(W);
+
+  const bdClouds = Array.from({ length: 3 }, () => ({ x: 0, y: 0, s: 1, v: 1 }));
+  let bdNCloud = 0;
+  let bdCloudKind = -1;
+  const bdStars = Array.from({ length: 26 }, () => ({ x: 0, y: 0, p: 0 }));
+  const bdKite = { on: false, lost: false, reel: false, owner: 0, x: 0, y: 0, vx: 0, vy: 0, t: 0 };
+  const bdPlane = { on: false, f: 1, x: 0, y: 0, y0: 0, t: 0, a: 0 };
+  const bdBirds = Array.from({ length: 2 }, () => ({ st: B_AWAY, pk: PK_DIGIT, pd: 0, face: 1, x: 0, y: 0, tx: 0, ty: 0, t: 0, wait: 0, flap: 0, hop: 0, peck: 0, px: 0 }));
+
+  function makeMan() {
+    return {
+      x: 0, h: 0, vy: 0, vx: 0, surf: 0, ph: 0, crouch: 0, lean: 0, hdx: 0, hdy: 0,
+      blink: 0, land: 0, emoteT: 0, gy: BD_GY, sc: 1,
+      air: false, moving: false, run: false, working: false, carry: false, front: false, kick: false, umb: false,
+      face: 1, legs: L_AUTO, workN: 0, eyes: E_NONE, emote: '', shiver: 0,
+      hand: [{ x: 0, y: 0 }, { x: 0, y: 0 }],
+      bar: { x: 0, y: 0, ang: 0 },
+      id: 0, hat: false, world: false, active: false, scarf: 0,
+    };
+  }
+  function makePose() {
+    return {
+      crouch: 0, lean: 0, hdx: 0, hdy: 0, shiver: 0,
+      hand: [{ x: 0, y: 0 }, { x: 0, y: 0 }],
+      hs: [false, false],
+      legs: L_AUTO, eyes: E_NONE, front: false, kick: false, barSet: false, umb: false,
+      bar: { x: 0, y: 0, ang: 0 },
+    };
+  }
+  function resetPose(p) {
+    p.crouch = 0; p.lean = 0; p.hdx = 0; p.hdy = 0; p.shiver = 0;
+    p.hand[0].x = 0; p.hand[0].y = 0;
+    p.hand[1].x = 0; p.hand[1].y = 0;
+    p.hs[0] = false; p.hs[1] = false;
+    p.legs = L_AUTO; p.eyes = E_NONE; p.front = false; p.kick = false; p.barSet = false; p.umb = false;
+    p.bar.x = 0; p.bar.y = 0; p.bar.ang = 0;
+  }
+
+  let bm = makeMan();
+  let bp = makePose();
+  let bq = [];
+  let ba = null;
+  let baOn = false;
+
+  // ── 효과음 (합성 전용, 동작 코드는 sfx() 만 부른다. 게임 난수는 쓰지 않는다) ──
+  let sndOn = true, sndVol = 1, sndCtx = null, sndJust = false, sndSleepy = false;
+  let sndCombo = 0, sndLastStep = 0, sndSeed = 7, sndCb = null, sndBusy = [];
+  const SND_VOL = [0.45, 0.9, 1.4], SND_VOLN = ['작게', '보통', '크게'];
+  const sndBus = new Map();
+  // C 장조 펜타토닉: 어떤 소리가 겹쳐도 어울린다
+  const PENTA = [0, 2, 4, 7, 9];
+  const note = (n) => 523.25 * Math.pow(2, Math.floor(n / 5) + PENTA[((n % 5) + 5) % 5] / 12);
+  const srnd = () => { sndSeed = (sndSeed * 16807) % 2147483647; return sndSeed / 2147483647; };
+
+  function busOf(c) {
+    if (sndBus.has(c)) return sndBus.get(c);
+    const inp = c.createGain(), comp = c.createDynamicsCompressor(), wet = c.createGain();
+    const dl = c.createDelay(0.5), fb = c.createGain(), lp = c.createBiquadFilter();
+    comp.threshold.value = -12; comp.ratio.value = 6; comp.attack.value = 0.002; comp.release.value = 0.12;
+    dl.delayTime.value = 0.085; fb.gain.value = 0.28; wet.gain.value = 0.22;
+    lp.type = 'lowpass'; lp.frequency.value = 4200;
+    inp.connect(comp); inp.connect(dl); dl.connect(lp); lp.connect(fb); fb.connect(dl); lp.connect(wet); wet.connect(comp);
+    const out = c.createGain(); out.gain.value = 0.66; // 압축기가 키운 만큼 눌러 찢어짐 방지
+    comp.connect(out); out.connect(c.destination);
+    const len = Math.floor(c.sampleRate), nb = c.createBuffer(1, len, c.sampleRate), d = nb.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = srnd() * 2 - 1;
+    const b = { inp, nb };
+    sndBus.set(c, b);
+    return b;
+  }
+
+  function renderSfx(name, info, c, t0, vol = 0.7) {
+    const bus = busOf(c);
+    info = info || {};
+    const q = info.fast ? 0.7 : 1; // 3배 빠르기에서는 짧게
+    const v = vol * (info.night ? 0.4 : 1);
+    // 한 음: f→f2 로 미끄러지는 배음 묶음
+    const tone = (at, f, dur, g, parts, f2) => {
+      const t = t0 + at * q;
+      parts.forEach(([mul, amp, dm]) => {
+        const o = c.createOscillator(), a = c.createGain(), d = dur * q * (dm || 1);
+        o.type = 'sine';
+        o.frequency.setValueAtTime(f * mul, t);
+        if (f2) o.frequency.exponentialRampToValueAtTime(f2 * mul, t + d * 0.6);
+        a.gain.setValueAtTime(0.0001, t);
+        a.gain.exponentialRampToValueAtTime(Math.max(0.0002, g * amp * v), t + 0.003);
+        a.gain.exponentialRampToValueAtTime(0.0001, t + d);
+        o.connect(a); a.connect(bus.inp);
+        o.start(t); o.stop(t + d + 0.02);
+      });
+    };
+    const hiss = (at, dur, g, type, f, f2, Q = 1) => {
+      const t = t0 + at * q, d = dur * q;
+      const s = c.createBufferSource(), fl = c.createBiquadFilter(), a = c.createGain();
+      s.buffer = bus.nb; s.loop = true;
+      fl.type = type; fl.Q.value = Q;
+      fl.frequency.setValueAtTime(f, t);
+      if (f2) fl.frequency.exponentialRampToValueAtTime(f2, t + d);
+      a.gain.setValueAtTime(0.0001, t);
+      a.gain.exponentialRampToValueAtTime(g * v, t + Math.min(0.02, d * 0.25));
+      a.gain.exponentialRampToValueAtTime(0.0001, t + d);
+      s.connect(fl); fl.connect(a); a.connect(bus.inp);
+      s.start(t, srnd() * 0.5); s.stop(t + d + 0.02);
+    };
+    const BELL = [[1, 1], [2, 0.4, 0.7], [3.01, 0.2, 0.45], [5.4, 0.1, 0.2]];
+    const WOOD = [[1, 1], [3.9, 0.3, 0.3]];
+    const COIN = [[1, 1], [1.51, 0.5, 0.8], [2.74, 0.3, 0.4]];
+    const POP = [[1, 1], [2, 0.25, 0.5]];
+    const coin = (at, g) => { const j = 1 + srnd() * 0.04; tone(at, 1976 * j, 0.07, g, COIN); tone(at + 0.06, 2637 * j, 0.24, g, COIN); };
+    const n = info.n || 0;
+    switch (name) {
+      case 'step': {
+        const j = 1 + (srnd() - 0.5) * 0.05;
+        if (info.snow) { hiss(0, 0.1, 0.95, 'bandpass', info.foot ? 1500 : 1150, 2400, 1.2); break; }
+        const base = (info.run ? 784 : info.carry ? 440 : 587) * (info.foot ? 1.26 : 1) * j;
+        tone(0, base * 1.5, info.run ? 0.085 : 0.11, info.run ? 0.42 : 0.46, WOOD, base);
+        break;
+      }
+      case 'tapfoot': tone(0, 660, 0.1, 0.46, WOOD, 440); break;
+      case 'grab': tone(0, 330, 0.09, 0.4, POP, 990); tone(0.05, note(n), 0.16, 0.2, BELL); break;
+      case 'place':
+        hiss(0, 0.03, 0.4, 'highpass', 2600); tone(0, 220, 0.07, 0.4, WOOD, 150);
+        hiss(0.045, 0.025, 0.3, 'highpass', 3800);
+        tone(0.045, note(n), 0.45, 0.4, BELL); tone(0.1, note(n + 2), 0.4, 0.22, BELL);
+        break;
+      case 'jump': tone(0, 392, 0.16, 0.42, POP, 1046); break;
+      case 'land': tone(0, 262, 0.1, 0.5, WOOD, 165); hiss(0, 0.04, 0.2, 'lowpass', 900); break;
+      case 'throw': hiss(0, 0.26, 1.0, 'bandpass', 700, 3400, 2); tone(0, 523, 0.24, 0.1, POP, 1318); break;
+      case 'bin': tone(0, 196, 0.09, 0.35, WOOD, 130); coin(0.01, 0.2); coin(0.13, 0.12); break;
+      case 'fetch':
+        tone(0, 294, 0.05, 0.3, WOOD); tone(0.06, 370, 0.05, 0.26, WOOD); hiss(0, 0.05, 0.14, 'bandpass', 1800, 900, 1.5);
+        coin(0.11, 0.15);
+        break;
+      case 'start': // 릴이 도는 드르륵
+        for (let i = 0; i < 12; i++) tone(i * 0.042, note(i % 5 + (i > 7 ? 5 : 0)), 0.055, 0.16 + i * 0.012, WOOD);
+        tone(0.52, note(10), 0.35, 0.3, BELL);
+        break;
+      case 'done': [5, 7, 10].forEach((k, i) => tone(i * 0.09, note(k), i === 2 ? 0.6 : 0.25, 0.32, BELL)); break;
+      case 'jackpot':
+        for (let i = 0; i < 24; i++) tone(i * 0.075, note([5, 7, 8, 10][i % 4] + (Math.floor(i / 8) % 3)), 0.2, 0.26, BELL);
+        for (let i = 0; i < 16; i++) coin(0.35 + i * 0.115 + srnd() * 0.03, 0.09);
+        [5, 7, 8, 10].forEach((k) => tone(1.85, note(k), 1.2, 0.14, BELL));
+        break;
+      case 'fuse': hiss(0, 0.7, 0.16, 'highpass', 3000, 6000); break;
+      case 'rocket': tone(0, 500, 0.5, 0.26, POP, 2100); hiss(0, 0.45, 0.5, 'bandpass', 900, 4200, 2); break;
+      case 'boom':
+        hiss(0, 0.55, 0.6, 'lowpass', 1400, 160); tone(0, 150, 0.35, 0.4, POP, 60);
+        for (let i = 0; i < 7; i++) tone(0.08 + i * 0.06, note(10 + Math.floor(srnd() * 8)), 0.25, 0.1, BELL);
+        break;
+      case 'snore': tone(0, 150, 0.5, 0.14, [[1, 1], [2, 0.6], [3, 0.4], [4, 0.2]], 105); break;
+      case 'plane': hiss(0, 0.45, 0.9, 'bandpass', 900, 3600, 1.5); break;
+      case 'polish': tone(0, 1175, 0.11, 0.22, POP, 1568); break;
+      case 'wave': tone(0, note(7), 0.3, 0.24, BELL); tone(0.13, note(5), 0.45, 0.24, BELL); break;
+      case 'umb': hiss(0, 0.1, 0.24, 'bandpass', 500, 2200, 1); tone(0.05, 330, 0.09, 0.2, POP, 660); break;
+      case 'kite': hiss(0, 0.5, 0.9, 'bandpass', 500, 2000, 1.5); break;
+      case 'chirp': tone(0, 2300, 0.07, 0.13, POP, 3200); tone(0.1, 2500, 0.08, 0.13, POP, 3500); break;
+      case 'poke': tone(0, 520, 0.15, 0.6, POP, 1200); break;
+      case 'ui': tone(0, 1046, 0.07, 0.26, BELL); tone(0.045, 1568, 0.13, 0.22, BELL); break;
+      case 'hello': [5, 7, 8, 10].forEach((k, i) => tone(i * 0.07, note(k), 0.35, 0.3, BELL)); break;
+    }
+  }
+  const SFX_NAMES = ['step', 'tapfoot', 'grab', 'place', 'jump', 'land', 'throw', 'bin', 'fetch', 'start', 'done', 'jackpot',
+    'fuse', 'rocket', 'boom', 'snore', 'plane', 'polish', 'wave', 'umb', 'kite', 'chirp', 'poke', 'ui', 'hello'];
+
+  function sfx(name, info) {
+    try {
+      if (sndCb) sndCb(name, info || {});
+      if (!sndOn || !sndCtx || sndCtx.state !== 'running') return;
+      const now = sndCtx.currentTime;
+      sndBusy = sndBusy.filter((e) => e > now);
+      if (name === 'step') {
+        if (now - sndLastStep < 1 / 12 || sndBusy.length > 8) return;
+        sndLastStep = now;
+      }
+      if (sndBusy.length >= 14) return;
+      sndBusy.push(now + 0.3);
+      const quiet = sndSleepy && name !== 'ui' && name !== 'hello';
+      renderSfx(name, Object.assign({ fast: bdScale > 1, night: quiet }, info), sndCtx, now + 0.005, SND_VOL[sndVol]);
+    } catch (e) { /* 소리 문제로 인부가 멈추면 안 된다 */ }
+  }
+
+  function syncSoundUi() {
+    const b = document.getElementById('btnSound'), v = document.getElementById('btnVol');
+    if (b) {
+      b.textContent = !sndCtx ? '🔊 소리 켜기' : sndOn ? '🔊 소리: 켬' : '🔇 소리: 끔';
+      b.classList.toggle('call', !sndCtx);
+      b.classList.toggle('active', !!sndCtx && sndOn);
+    }
+    if (v) v.textContent = `소리 크기: ${SND_VOLN[sndVol]}`;
+  }
+  function sndUnlock() {
+    const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
+    if (!AC) return;
+    try {
+      if (!sndCtx) sndCtx = new AC();
+      if (sndCtx.state !== 'running') {
+        const p = sndCtx.resume();
+        if (p && p.catch) p.catch(() => {});
+        return p;
+      }
+    } catch (e) { sndCtx = null; }
+  }
+  if (typeof document.addEventListener === 'function') {
+    // 브라우저는 처음 누르기 전에는 소리를 막는다 → 어디든 누르면 풀린다
+    document.addEventListener('click', (e) => {
+      sndJust = !sndCtx;
+      const p = sndUnlock();
+      const btn = e.target && e.target.closest ? e.target.closest('button') : null;
+      const hi = () => { if (btn) sfx(sndJust && btn.id === 'btnSound' ? 'hello' : 'ui'); };
+      if (p && p.then) p.then(hi).catch(() => {}); else hi();
+      if (sndJust) syncSoundUi();
+    }, true);
+    document.addEventListener('visibilitychange', () => {
+      if (!sndCtx) return;
+      const p = document.hidden ? sndCtx.suspend() : sndCtx.resume();
+      if (p && p.catch) p.catch(() => {});
+    });
+  }
+
+  // ── 액션 큐 도우미 ───────────────────────────────────────────────────────
+  function bdRelease() {
+    for (let i = 0; i < bdClaims.length; i++) {
+      if (bdClaims[i] === bm.id) bdClaims[i] = -1;
+    }
+  }
+  function bdMk(type, fl = 0, dur = 0) {
+    return { type, ph: 0, d: 0, s: 0, flags: fl, grab: false, t: 0, x: 0, dur, wave: 0, zt: 0 };
+  }
+  function bdPush(a) {
+    if (bq.length < 8) bq.push(a);
+  }
+  function bdWalk(x, fl = 0) {
+    const a = bdMk(A_WALK, fl);
+    a.x = bdCl(x, 3, 130);
+    bdPush(a);
+  }
+  function bdReach(d, s, grab) {
+    const a = bdMk(A_REACH);
+    a.d = d; a.s = s; a.grab = grab;
+    bdPush(a);
+  }
+  function bdClear() {
+    bq.length = 0;
+    ba = null;
+    baOn = false;
+  }
+  function bdKiteLose() {
+    if (bdKite.on) bdKite.lost = true;
+  }
+  function bdInterrupt() {
+    const ty = baOn ? ba.type : 0;
+    bdClear();
+    if (ty === A_KITE) bdKiteLose();
+    if (ty === A_SIT) bdPush(bdMk(A_HOP));
+    else if (ty === A_SLEEP) bdPush(bdMk(A_GETUP));
+  }
+
+  // ── 도우미 함수 ──────────────────────────────────────────────────────────
+  function bdDigits(h, m, o) {
+    if (S.h24) {
+      o[0] = Math.trunc(h / 10);
+      o[1] = h % 10;
+    } else {
+      let hh = h % 12;
+      if (!hh) hh = 12;
+      o[0] = hh >= 10 ? 1 : -1;
+      o[1] = hh % 10;
+    }
+    o[2] = Math.trunc(m / 10);
+    o[3] = m % 10;
+  }
+  function bdMaskOf(d) {
+    return d < 0 ? 0 : BD_MASK[d];
+  }
+  function bdScan(dg, rem) {
+    let n = 0;
+    let best = 1e9;
+    let bd = -1;
+    let bs = -1;
+    for (let d = 0; d < 4; d++) {
+      const m = bdMaskOf(dg[d]);
+      for (let s = 0; s < 7; s++) {
+        const on = ((m >> s) & 1) !== 0;
+        const pl = bdSlots[d * 7 + s] !== 0;
+        if (rem ? (pl && !on) : (!pl && on)) {
+          n++;
+          const c = bdClaims[d * 7 + s];
+          if (c >= 0 && c !== bm.id) continue;
+          const dx = Math.abs(bdSlot(d, s).x - bm.x);
+          if (dx < best) { best = dx; bd = d; bs = s; }
+        }
+      }
+    }
+    return { n, bd, bs };
+  }
+  function bdDiffN(dg) {
+    return bdScan(dg, true).n + bdScan(dg, false).n;
+  }
+  function bdSnap() {
+    for (let d = 0; d < 4; d++) {
+      const m = bdMaskOf(bdTgt[d]);
+      for (let s = 0; s < 7; s++) {
+        bdSlots[d * 7 + s] = (m >> s) & 1;
+      }
+    }
+  }
+  function bdEmote(c, t) {
+    bm.emote = c;
+    bm.emoteT = t;
+  }
+  function bdPart(k, x, y, vx, vy, life, col, g = 80) {
+    for (let i = 0; i < bdP.length; i++) {
+      const p = bdP[i];
+      if (!p.k) {
+        p.x = x; p.y = y; p.vx = vx; p.vy = vy; p.t = 0; p.life = life; p.g = g; p.k = k; p.col = col;
+        return;
+      }
+    }
+  }
+  function bdSparks(x, y, n, col) {
+    for (let i = 0; i < n; i++) {
+      const a = frnd(0, 2 * PI);
+      const v = frnd(20, 55);
+      bdPart(1, x, y, Math.cos(a) * v, Math.sin(a) * v - 15, frnd(0.25, 0.5), col);
+    }
+  }
+  function bdDust(x, y, n) {
+    for (let i = 0; i < n; i++) {
+      bdPart(2, x + frnd(-3, 3), y, frnd(-14, 14), frnd(-10, -2), frnd(0.3, 0.55), 0, 0);
+    }
+  }
+  function bdJump(apex) {
+    bm.vy = Math.sqrt(2 * BD_G * Math.max(2, apex));
+    bm.air = true;
+    sfx('jump');
+  }
+  function bdFrame() {
+    const s = bm.sc;
+    const fy = bm.gy - bm.h;
+    const hx = bm.x + (bm.shiver > 0 ? (random(3) - 1) * 0.4 * bm.shiver : 0);
+    const hy = bm.legs === L_SIT ? fy - 1.2 * s : fy - (11 - 6 * bm.crouch) * s;
+    const sd = bm.front ? 1 : bm.face;
+    const dx = Math.sin(bm.lean) * sd * s;
+    const dy = -Math.cos(bm.lean) * s;
+    return {
+      fy, hx, hy, dx, dy,
+      sh: { x: hx + dx * 7, y: hy + dy * 7 },
+      neck: { x: hx + dx * 8.2, y: hy + dy * 8.2 },
+      head: { x: hx + dx * 12 + bm.hdx * s, y: hy + dy * 12 + bm.hdy * s },
+    };
+  }
+  function bdGrips(b) {
+    const ux = Math.cos(b.ang);
+    const uy = Math.sin(b.ang);
+    return [
+      { x: b.x - ux * 2.4, y: b.y - uy * 2.4 + 1.2 },
+      { x: b.x + ux * 2.4, y: b.y + uy * 2.4 + 1.2 },
+    ];
+  }
+  function bdChest() {
+    return {
+      x: bm.x + bm.face * 4.5,
+      y: bm.gy - bm.h - 16.5 - (bm.moving ? Math.abs(Math.sin(bm.ph)) * 0.7 : 0),
+      ang: 0,
+    };
+  }
+  function bdHand(i, x, y) {
+    bp.hs[i] = true;
+    bp.hand[i].x = x;
+    bp.hand[i].y = y;
+  }
+  function bdBarTo(x, y, a) {
+    bp.barSet = true;
+    bp.bar.x = x;
+    bp.bar.y = y;
+    bp.bar.ang = a;
+  }
+  function bdWaveArm(t) {
+    const fr = bdFrame();
+    const s = bm.sc;
+    bp.eyes = E_HAPPY;
+    bdHand(1, fr.sh.x + (6.5 + Math.sin(t * 14) * 1.6) * s, fr.sh.y - 5.5 * s);
+  }
+  function bdWatchArms() {
+    const fr = bdFrame();
+    const s = bm.sc;
+    bdHand(0, fr.sh.x + bm.face * 4.2 * s, fr.sh.y + 2.6 * s);
+    bdHand(1, fr.sh.x + bm.face * 3.2 * s, fr.sh.y + 2.2 * s);
+    bp.hdx = bm.face * 0.5;
+    bp.hdy = 0.8;
+  }
+  function bdWeather() {
+    // 0 clear, 1 drizzle, 2 rain, 3 storm, 4 snow
+    return bdWxMode > 0 ? bdWxMode - 1 : 0;
+  }
+  function bdConfetti() {
+    const cs = [C565(255, 198, 30), C565(91, 140, 255), C565(255, 90, 120), C565(59, 224, 192), COL_WHITE];
+    for (let i = 0; i < 34; i++) {
+      bdPart(5, frnd(0, W), frnd(-24, -1), frnd(0, 6.28), frnd(18, 34), 4, cs[i % 5], 0);
+    }
+  }
+
+  // ── 인부 행동 한 스텝 ────────────────────────────────────────────────────
+  function bdStep(a, dt, sleepy) {
+    const fy = BD_GY - bm.h;
+    switch (a.type) {
+      case A_WALK: {
+        if (bm.air) return false;
+        if (bm.surf > 0) { bm.surf = 0; bm.air = true; bm.vy = 40; return false; }
+        const dx = a.x - bm.x;
+        if (Math.abs(dx) < 0.5) { bm.x = a.x; return true; }
+        const sp = bm.run ? 64 : sleepy ? 22 : 34;
+        bm.face = dx > 0 ? 1 : -1;
+        const st = Math.min(Math.abs(dx), sp * dt);
+        bm.x += st * bm.face;
+        const ph0 = bm.ph;
+        bm.ph = fmodf(bm.ph + (st * 2 * PI) / 12.8, 2 * PI);
+        { // 그림에서 발이 땅에 닿는 순간: 한 발은 90도, 다른 발은 270도
+          const foot = Math.floor((bm.ph + PI / 2) / PI) % 2;
+          if (foot !== Math.floor((ph0 + PI / 2) / PI) % 2) {
+            sfx('step', { foot, run: bm.run, carry: bm.carry, snow: bdWeather() === 4 });
+          }
+        }
+        bm.moving = true;
+        bp.lean = bm.run ? 0.22 : 0.07;
+        return false;
+      }
+      case A_REACH: {
+        const sp = bdSlot(a.d, a.s);
+        const hn = BD_GY - sp.y - 1.2;
+        const jump = hn > 26.5;
+        const place = !a.grab;
+        const cr = bdCl((9.5 - hn) / 6, 0, 1);
+        const ln = hn < 5 ? 0.45 : 0;
+        const k = a.d * 7 + a.s;
+        const swap = (dustIt) => {
+          if (place && bm.carry) {
+            bm.carry = false;
+            bdSlots[k] = 1;
+            bdSparks(sp.x, sp.y, 7, T.pri);
+            sfx('place', { n: sndCombo++ });
+          } else if (!place && bdSlots[k]) {
+            bdSlots[k] = 0;
+            bm.carry = true;
+            bm.bar = { x: sp.x, y: sp.y, ang: sp.ang };
+            sfx('grab', { n: sndCombo });
+            if (dustIt) bdDust(sp.x, sp.y, 3);
+          }
+          a.ph = 2;
+          a.t = 0;
+        };
+        if (a.ph === 0) {
+          if (bm.carry) {
+            if (jump) bdBarTo(sp.x, fy - 25, sp.ang);
+            else { const c = bdChest(); bdBarTo(c.x, c.y, sp.ang); }
+          } else if (jump) {
+            bdHand(0, bm.x - 3, fy - 22);
+            bdHand(1, bm.x + 3, fy - 22);
+          }
+          bp.crouch = jump ? 0.5 : cr * 0.5;
+          if (a.t > (jump ? 0.16 : 0.1)) {
+            a.ph = 1;
+            a.t = 0;
+            if (jump) bdJump(hn - 26.5);
+          }
+          return false;
+        }
+        if (a.ph === 1) {
+          if (jump) {
+            if (place && bm.carry) bdBarTo(sp.x, Math.max(sp.y, fy - 28.2), sp.ang);
+            else if (!bm.carry) {
+              const g = bdGrips(sp);
+              bdHand(0, g[0].x, g[0].y);
+              bdHand(1, g[1].x, g[1].y);
+            }
+            if (bm.vy <= 0) swap(true);
+          } else {
+            bp.crouch = cr;
+            bp.lean = ln;
+            if (place && bm.carry) bdBarTo(sp.x, sp.y, sp.ang);
+            else if (!bm.carry) {
+              const g = bdGrips(sp);
+              bdHand(0, g[0].x, g[0].y);
+              bdHand(1, g[1].x, g[1].y);
+            }
+            if (a.t > 0.3) swap(false);
+          }
+          return false;
+        }
+        if (!bm.carry && place && bm.air) {
+          bdHand(0, bm.x - 3.5, fy - 26);
+          bdHand(1, bm.x + 3.5, fy - 26);
+        }
+        if (bm.air) { a.t = 0; return false; }
+        bp.crouch = bm.carry ? 0 : Math.max(0, cr * (1 - a.t * 4));
+        return a.t > 0.22;
+      }
+      case A_THROW: {
+        if (a.ph === 0) {
+          bm.face = BD_CCX > bm.x ? 1 : -1;
+          bdBarTo(bm.x - bm.face * 4, fy - 25, -bm.face * 0.5);
+          bp.lean = -0.15;
+          if (!bm.carry) return a.t > 0.3;
+          if (a.t > 0.24) {
+            const tx = BD_CCX + frnd(-3, 3);
+            const ty = BD_CTOP + 5;
+            const dx = tx - bm.bar.x;
+            const dy = ty - bm.bar.y;
+            const Tf = 0.42 + Math.abs(dx) / 230;
+            for (let i = 0; i < bdFly.length; i++) {
+              if (!bdFly[i].on) {
+                bdFly[i] = {
+                  x: bm.bar.x, y: bm.bar.y, ang: bm.bar.ang,
+                  vx: dx / Tf, vy: (dy - 0.5 * BD_G * Tf * Tf) / Tf,
+                  va: bm.face * frnd(9, 14), t: 0, T: Tf, on: true,
+                };
+                break;
+              }
+            }
+            bm.carry = false;
+            sfx('throw');
+            a.ph = 1;
+            a.t = 0;
+          }
+          return false;
+        }
+        const fr = bdFrame();
+        bdHand(0, fr.sh.x + bm.face * 6, fr.sh.y - 5);
+        bdHand(1, fr.sh.x + bm.face * 7, fr.sh.y - 3);
+        bp.lean = 0.18;
+        return a.t > 0.32;
+      }
+      case A_FETCH: {
+        bm.face = 1;
+        if (a.ph === 0) {
+          bp.crouch = 0.6;
+          bp.lean = 0.7;
+          bdHand(0, 138.5, BD_GY - 6);
+          bdHand(1, 140.5, BD_GY - 7);
+          if (a.t > 0.32) {
+            bm.carry = true;
+            bm.bar = { x: 139.5, y: BD_GY - 6.5, ang: -0.25 };
+            sfx('fetch');
+            bdCrateKick = 0.15;
+            a.ph = 1;
+            a.t = 0;
+          }
+          return false;
+        }
+        bp.crouch = Math.max(0, 0.3 * (1 - a.t * 3));
+        return a.t > 0.3;
+      }
+      case A_WAIT:
+        return a.t > a.dur;
+      case A_WATCH:
+        bdWatchArms();
+        if ((a.flags & F_TAP) && fmodf(a.t, 1) < 0.5) bp.kick = true;
+        if ((a.flags & F_TAP) && a.t > 0.5 && fmodf(a.t, 1) >= 0.5 && (fmodf(a.t - dt, 1) < 0.5)) sfx('tapfoot');
+        return a.dur > 0 && a.t > a.dur;
+      case A_WAVE:
+        if (a.t <= dt) sfx('wave');
+        bp.front = true;
+        bdWaveArm(a.t);
+        return a.t > a.dur;
+      case A_YAY: {
+        const fr = bdFrame();
+        bp.front = true;
+        bp.eyes = E_HAPPY;
+        const up = Math.min(1, a.t * 6);
+        bdHand(1, fr.sh.x + 2 + 3.5 * up, fr.sh.y + 6 - 13.5 * up + Math.max(0, Math.sin(a.t * 18)) * 1.2);
+        if (a.ph === 0 && a.t > 0.15) {
+          a.ph = 1;
+          bdSparks(fr.sh.x + 5.5, fr.sh.y - 9, 5, T.acc);
+        }
+        return a.t > 0.8;
+      }
+      case A_STRETCH: {
+        const fr = bdFrame();
+        bp.front = true;
+        bp.eyes = E_CLOSED;
+        const s = Math.min(1, a.t * 3);
+        bdHand(0, fr.sh.x - 3 - 2.5 * s, fr.sh.y + 8 - 15.5 * s);
+        bdHand(1, fr.sh.x + 3 + 2.5 * s, fr.sh.y + 8 - 15.5 * s);
+        bp.lean = -0.08 * s;
+        return a.t > 1.8;
+      }
+      case A_LOOK:
+        if (a.ph === 0 && a.t > 1.1) { a.ph = 1; bm.face = -bm.face; }
+        return a.t > 2.4;
+      case A_LEAN: {
+        bm.face = -1;
+        const fr = bdFrame();
+        bp.lean = -0.22;
+        bp.legs = L_CROSS;
+        bdHand(0, fr.sh.x + bm.face * 2.4, fr.sh.y + 3.4);
+        bdHand(1, fr.sh.x + bm.face * 1.2, fr.sh.y + 4);
+        return a.t > a.dur;
+      }
+      case A_POLISH: {
+        const sp = bdSlot(a.d, a.s);
+        bm.face = 1;
+        bp.crouch = bdCl((9.5 - (BD_GY - sp.y)) / 6, 0, 1);
+        bdHand(1, sp.x + Math.sin(a.t * 13) * 3.5, sp.y + 1);
+        if (Math.floor((a.t * 13) / PI) !== Math.floor(((a.t - dt) * 13) / PI)) sfx('polish');
+        if (random(100) < 8) bdPart(1, sp.x + frnd(-6, 6), sp.y + frnd(-3, 3), 0, -8, 0.35, COL_WHITE, 0);
+        return a.t > 2.8;
+      }
+      case A_SIT: {
+        if (a.ph === 0) {
+          bp.crouch = 0.55;
+          if (a.t > 0.18) { bm.surf = BD_DH; bdJump(BD_DH + 6); a.ph = 1; }
+          return false;
+        }
+        if (a.ph === 1) {
+          if (bm.air) return false;
+          a.ph = 2;
+          a.t = 0;
+        }
+        if (!bdSlots[a.d * 7]) { bm.surf = 0; bm.air = true; bm.vy = 0; return true; }
+        bp.legs = L_SIT;
+        bp.front = true;
+        bp.kick = true;
+        const fr = bdFrame();
+        if (a.wave > 0) { a.wave -= dt; bdWaveArm(a.t); }
+        else { bdHand(0, fr.hx - 4, fr.hy + 0.5); bdHand(1, fr.hx + 4, fr.hy + 0.5); }
+        const lk = Math.sin(a.t * 0.7);
+        bp.hdx = lk > 0.6 ? 1.2 : lk < -0.6 ? -1.2 : 0;
+        if (a.t > a.dur) { bdClear(); bdPush(bdMk(A_HOP)); }
+        return false;
+      }
+      case A_HOP:
+        if (a.ph === 0) {
+          bp.legs = L_STAND;
+          bp.front = true;
+          if (a.t > 0.15) { bm.surf = 0; bm.vy = 70; bm.air = true; a.ph = 1; }
+          return false;
+        }
+        return !bm.air;
+      case A_SLEEP:
+        bp.eyes = E_CLOSED;
+        if (a.t < 0.35) { bp.crouch = 1; bp.front = true; return false; }
+        bp.legs = L_LIE;
+        a.zt -= dt;
+        if (a.zt <= 0) { a.zt = 1.1; sfx('snore'); bdPart(3, bm.x - 5, BD_GY - 11, 6, -9, 2.2, 0, 0); }
+        return false;
+      case A_GETUP:
+        bp.front = true;
+        if (a.t < 0.2) bp.legs = L_LIE;
+        bp.crouch = a.t < 0.45 ? 1 : 0;
+        if (a.t < 0.4) bp.eyes = E_CLOSED;
+        return a.t > 0.55;
+      case A_STARTLE:
+        if (a.ph === 0) { bdEmote('!', 1.2); bdJump(7); a.ph = 1; }
+        bp.front = true;
+        bdHand(0, bm.x - 6, fy - 22);
+        bdHand(1, bm.x + 6, fy - 22);
+        return !bm.air && a.t > 0.5;
+      case A_UMB:
+        if (a.t <= dt) sfx('umb');
+        bp.umb = true;
+        bp.hdy = fmodf(a.t, 5) < 1.2 ? -1 : 0;
+        if (fmodf(a.t, 7) > 6) bm.face = fmodf(a.t, 14) > 7 ? 1 : -1;
+        return a.t > a.dur || bdWeather() === 0 || bdWeather() === 4;
+      case A_KITE: {
+        const fr = bdFrame();
+        bm.face = 1;
+        if (!bdKite.on || bdKite.lost) {
+          bdKite.on = true; bdKite.lost = false; sfx('kite'); bdKite.reel = false; bdKite.owner = bm.id;
+          bdKite.x = fr.sh.x + 4; bdKite.y = fr.sh.y - 5; bdKite.vx = 0; bdKite.vy = 0; bdKite.t = 0;
+        }
+        bdKite.reel = a.t > a.dur;
+        bdHand(1, fr.sh.x + 4.5, fr.sh.y - 4.5);
+        bp.lean = -0.12;
+        bp.hdy = -0.8;
+        if (bdKite.reel && Math.abs(bdKite.x - bm.hand[1].x) < 3 && Math.abs(bdKite.y - bm.hand[1].y) < 3) {
+          bdKite.on = false;
+          return true;
+        }
+        return false;
+      }
+      case A_PLANE: {
+        const fr = bdFrame();
+        if (a.ph === 0) {
+          bdHand(1, fr.sh.x - bm.face * 3.5, fr.sh.y - 2.5);
+          bp.lean = -0.12;
+          if (a.t > 0.45) {
+            a.ph = 1; a.t = 0;
+            bdPlane.on = true; bdPlane.f = bm.face; sfx('plane');
+            bdPlane.x = fr.sh.x + bm.face * 4.5;
+            bdPlane.y = fr.sh.y - 3; bdPlane.y0 = fr.sh.y - 3;
+            bdPlane.t = 0; bdPlane.a = 0;
+          }
+          return false;
+        }
+        bdHand(1, fr.sh.x + bm.face * 6.5, fr.sh.y - 3.5);
+        bp.hdy = -1;
+        return a.t > 1.8;
+      }
+      case A_FIRE: {
+        bm.face = 1;
+        if (a.ph === 0 && a.t <= dt) sfx('fuse');
+        if (a.ph === 0) {
+          bp.crouch = 0.6;
+          bp.lean = 0.6;
+          bdHand(1, 137, BD_GY - 9);
+          if (random(100) < 30) bdPart(1, 137 + frnd(-1, 1), BD_GY - 10, frnd(-10, 10), frnd(-20, -5), 0.2, T.acc);
+          if (a.t > 0.7) { a.ph = 1; a.t = 0; a.d = 0; }
+          return false;
+        }
+        bp.front = a.t > 0.3;
+        bp.hdy = -1.6;
+        bp.eyes = E_HAPPY;
+        if (a.d < 3 && a.t > 0.25 + a.d * 0.7) {
+          const cs = [T.pri, T.acc, COL_WHITE];
+          bdRk[a.d] = {
+            x: BD_CCX + random(-3, 4),
+            y: BD_CTOP,
+            vx: -frnd(18, 48),
+            vy: -frnd(118, 136),
+            on: true,
+            col: cs[a.d],
+          };
+          sfx('rocket');
+          bdCrateKick = 0.15;
+          a.d++;
+        }
+        if (a.t > 2.6) {
+          const fr = bdFrame();
+          bdHand(0, fr.sh.x - 5, fr.sh.y - 6);
+          bdHand(1, fr.sh.x + 5, fr.sh.y - 6);
+        }
+        return a.t > 3.6;
+      }
+    }
+    return true;
+  }
+
+  // ── 인부 판단 (bdPickIdle, bdBrain, bdTap) ───────────────────────────────
+  function bdPickIdle(sleepy) {
+    if (sleepy) {
+      if (random(4) === 0) bdPush(bdMk(A_STRETCH, F_IDLE));
+      bdWalk(BD_DX[0] + BD_DW / 2 + 1, F_IDLE);
+      bdPush(bdMk(A_SLEEP, F_IDLE));
+      return;
+    }
+    const wx = bdWeather();
+    if (wx >= 1 && wx <= 3 && random(10) < 7) {
+      bdWalk(frnd(20, 118), F_IDLE);
+      bdPush(bdMk(A_UMB, F_IDLE, frnd(8, 16)));
+      return;
+    }
+    const seats = [];
+    for (let d = 0; d < 4; d++) {
+      if (bdSlots[d * 7] && bdTgt[d] >= 0) seats.push(d);
+    }
+    let r = random(1000);
+    if (wx === 0 && random(1000) < 130) {
+      bdWalk(frnd(8, 75), F_IDLE);
+      bdPush(bdMk(A_KITE, F_IDLE, frnd(9, 14)));
+      return;
+    }
+    if (random(1000) < 110) {
+      bdPush(bdMk(A_PLANE, F_IDLE));
+      return;
+    }
+    if ((r -= 247) < 0) {
+      bdWalk(frnd(8, 124), F_IDLE);
+      bdPush(bdMk(A_LOOK, F_IDLE));
+    } else if ((r -= 181) < 0) {
+      if (seats.length) {
+        const a = bdMk(A_SIT, F_IDLE, frnd(7, 13));
+        a.d = seats[random(seats.length)];
+        bdWalk(BD_DX[a.d] + BD_DW / 2, F_IDLE);
+        bdPush(a);
+      } else bdPush(bdMk(A_LOOK, F_IDLE));
+    } else if ((r -= 132) < 0) {
+      bdWalk(BD_DX[1 + random(3)] - 2.5, F_IDLE);
+      bdPush(bdMk(A_LEAN, F_IDLE, frnd(4, 7)));
+    } else if ((r -= 83) < 0) bdPush(bdMk(A_WATCH, F_IDLE, 1.8));
+    else if ((r -= 83) < 0) bdPush(bdMk(A_STRETCH, F_IDLE));
+    else if ((r -= 66) < 0) bdPush(bdMk(A_WAVE, F_IDLE, 1.6));
+    else if ((r -= 116) < 0) {
+      const d = random(4);
+      let s = -1;
+      for (const c of [6, 1, 5, 2, 4]) {
+        if (bdSlots[d * 7 + c]) { s = c; break; }
+      }
+      if (s < 0) bdPush(bdMk(A_LOOK, F_IDLE));
+      else {
+        const a = bdMk(A_POLISH, F_IDLE);
+        a.d = d; a.s = s;
+        bdWalk(bdSlot(d, s).x - 5, F_IDLE);
+        bdPush(a);
+      }
+    } else bdPush(bdMk(A_LOOK, F_IDLE));
+  }
+
+  function bdBrain(sec, sleepy) {
+    const dc = bdDiffN(bdTgt);
+    if (dc > 0) {
+      if (!bm.working) {
+        bm.working = true;
+        bm.workN = dc;
+        bm.run = dc >= 6;
+        sndCombo = 0;
+        if (bm.run) sfx('start');
+        if (bm.run) bdEmote('!', 0.8);
+      }
+      if (bm.carry) {
+        const sc = bdScan(bdTgt, false);
+        if (sc.n > 0 && sc.bd >= 0) { bdWalk(bdSlot(sc.bd, sc.bs).x); bdReach(sc.bd, sc.bs, false); }
+        else bdPush(bdMk(A_THROW));
+      } else {
+        const sc = bdScan(bdTgt, true);
+        if (sc.n > 0 && sc.bd >= 0) { bdWalk(bdSlot(sc.bd, sc.bs).x); bdReach(sc.bd, sc.bs, true); }
+        else { bdWalk(BD_FETCH); bdPush(bdMk(A_FETCH)); }
+      }
+      return;
+    }
+    if (bm.working) {
+      bm.working = false;
+      bm.run = false;
+      bdRelease();
+      if (bm.workN >= 6) bdConfetti();
+      sfx(bm.workN >= 6 ? 'jackpot' : 'done');
+      if (bm.carry) { bdPush(bdMk(A_THROW)); return; }
+      bdPush(bdMk(A_YAY));
+      if (bdMin === 0 && !sleepy && bdFireHour !== bdHour) {
+        bdFireHour = bdHour;
+        bdWalk(BD_FETCH);
+        bdPush(bdMk(A_FIRE));
+      } else if (bm.workN >= 6) {
+        bdPush(bdMk(A_WAVE, F_IDLE, 1));
+      }
+      return;
+    }
+    if (!sleepy && sec >= 52 && bdDiffN(bdNxt) > 0) {
+      const sc = bdScan(bdNxt, true);
+      const x = sc.n > 0 && sc.bd >= 0 ? bdSlot(sc.bd, sc.bs).x : BD_FETCH;
+      bdWalk(x, F_IDLE | F_PRE);
+      bdPush(bdMk(A_WATCH, F_IDLE | F_PRE | (bdDiffN(bdNxt) >= 6 ? F_TAP : 0)));
+      return;
+    }
+    bdPickIdle(sleepy);
+  }
+
+  function bdTap() {
+    sfx('poke');
+    if (baOn && ba.type === A_SLEEP) { bdClear(); bdPush(bdMk(A_STARTLE)); bdPush(bdMk(A_WAIT, F_IDLE, 2.5)); return; }
+    if (baOn && ba.type === A_SIT) { ba.wave = 1.6; return; }
+    if (bm.working || bm.air || (baOn && ba.type === A_FIRE)) { bdEmote('!', 0.9); return; }
+    bdClear();
+    bdPush(bdMk(A_WAVE, F_IDLE, 1.6));
+    bdPush(bdMk(A_WAIT, F_IDLE, 0.4));
+  }
+
+  // ── 물리 & 포즈 보간 (bdAnimate) ─────────────────────────────────────────
+  function bdAnimate(dt, g) {
+    const s = bm.sc;
+    if (bm.air) {
+      bm.vy -= g * dt;
+      bm.h += bm.vy * dt;
+      bm.x += bm.vx * dt;
+      if (bm.vy < 0 && bm.h <= bm.surf) {
+        bm.h = bm.surf; bm.air = false; bm.vy = 0; bm.vx = 0; bm.land = 0.14;
+        sfx('land');
+        if (bm.world) bdDust(bm.x, BD_GY - bm.h, 4);
+      }
+    }
+    if (bm.land > 0) {
+      bm.land -= dt;
+      bp.crouch = Math.max(bp.crouch, 0.45 * (bm.land / 0.14));
+    }
+    bm.legs = bp.legs ? bp.legs : (bm.air ? L_AIR : bm.moving ? L_WALK : (bp.kick && !bp.front) ? L_TAP : bp.front ? L_FRONT : L_STAND);
+    bm.front = bp.front;
+    bm.kick = bp.kick;
+    bm.umb = bp.umb;
+    bm.eyes = bp.eyes;
+    bm.shiver += (bp.shiver - bm.shiver) * Math.min(1, dt * 4);
+    const k = 1 - Math.exp(-dt * 14);
+    const kh = 1 - Math.exp(-dt * 20);
+    bm.crouch += (bp.crouch - bm.crouch) * k;
+    bm.lean += (bp.lean - bm.lean) * k;
+    bm.hdx += (bp.hdx - bm.hdx) * k;
+    bm.hdy += (bp.hdy - bm.hdy) * k;
+    if (bm.carry) {
+      const bt = bp.barSet ? bp.bar : bdChest();
+      const kb = 1 - Math.exp(-dt * 18);
+      bm.bar.x += (bt.x - bm.bar.x) * kb;
+      bm.bar.y += (bt.y - bm.bar.y) * kb;
+      bm.bar.ang += (bt.ang - bm.bar.ang) * (1 - Math.exp(-dt * 12));
+      const g2 = bdGrips(bm.bar);
+      bm.hand[0] = g2[0];
+      bm.hand[1] = g2[1];
+      return;
+    }
+    const fr = bdFrame();
+    if (bm.umb && !bp.hs[0]) bdHand(0, fr.sh.x + bm.face * 2.2 * s, fr.sh.y - 1.5 * s);
+    for (let i = 0; i < 2; i++) {
+      let tg = bp.hand[i];
+      if (!bp.hs[i]) {
+        if (bm.front) {
+          tg = s < 0.8
+            ? { x: fr.sh.x + (i ? 2.8 : -2.8), y: fr.sh.y + 3.4 }
+            : { x: fr.sh.x + (i ? 3.2 : -3.2) * s, y: fr.sh.y + 8 * s };
+        } else {
+          tg = { x: fr.sh.x + bm.face * (bm.moving ? -Math.sin(bm.ph + i * PI) * 2.8 : (i ? 1 : -0.3)) * s, y: fr.sh.y + 8.6 * s };
+        }
+      }
+      bm.hand[i].x += (tg.x - bm.hand[i].x) * kh;
+      bm.hand[i].y += (tg.y - bm.hand[i].y) * kh;
+    }
+    bm.blink -= dt;
+    if (bm.blink < 0) bm.blink = frnd(2.5, 5.5);
+    if (bm.emoteT > 0) bm.emoteT -= dt;
+  }
+
+  // ── 하늘 생물 업데이트 (구름, 새, 연, 종이비행기) ─────────────────────────
+  function bdCloudsFor(wx) { return wx === 0 ? 1 : 3; }
+  function bdPerchValid(b) {
+    if (b.pk === PK_DIGIT) return bdSlots[b.pd * 7] !== 0;
+    if (b.pk === PK_HAT) return bm.legs !== L_LIE && !bm.umb && !bm.air;
+    return true;
+  }
+  function bdPerchPos(b) {
+    if (b.pk === PK_DIGIT) return { x: b.px, y: BD_TOP };
+    if (b.pk === PK_CRATE) return { x: b.px, y: BD_CTOP + 3 };
+    const fr = bdFrame();
+    return { x: fr.head.x, y: fr.head.y - 4.5 };
+  }
+  function bdScare(b) {
+    if (b.st === B_AWAY || b.st === B_FLEE) return;
+    sfx('chirp');
+    b.st = B_FLEE;
+    b.face = b.x < 80 ? -1 : 1;
+    b.tx = b.face > 0 ? 175 : -15;
+    b.ty = frnd(-10, 8);
+    b.wait = frnd(10, 30);
+  }
+  function bdCalm() {
+    if (!baOn) return true;
+    const t = ba.type;
+    return t === A_LOOK || t === A_WAIT || t === A_WATCH || t === A_LEAN || t === A_SIT || t === A_UMB;
+  }
+  function bdSkyUpdate(dt, sleepy) {
+    const wx = bdWeather();
+    const kind = wx === 0 ? 0 : wx === 4 ? 1 : 2;
+    if (kind !== bdCloudKind) {
+      bdCloudKind = kind;
+      bdNCloud = bdCloudsFor(wx);
+      for (let i = 0; i < bdNCloud; i++) {
+        bdClouds[i] = { x: frnd(0, W), y: frnd(8, 26), s: frnd(0.8, 1.25), v: frnd(1, 2.5) };
+      }
+    }
+    for (let i = 0; i < bdNCloud; i++) {
+      const c = bdClouds[i];
+      c.x += c.v * dt;
+      if (c.x > 177) { c.x = -17; c.y = frnd(8, 26); }
+    }
+    for (let bi = 0; bi < 2; bi++) {
+      const b = bdBirds[bi];
+      const o = bdBirds[1 - bi];
+      b.t += dt;
+      b.flap = fmodf(b.flap + dt * 22, 6.2831853);
+      if (b.st === B_AWAY) {
+        b.wait -= dt;
+        if (sleepy || wx || b.wait > 0) continue;
+        const sp = [];
+        const oOn = o.st !== B_AWAY && o.st !== B_FLEE;
+        for (let d = 0; d < 4; d++) {
+          if (bdSlots[d * 7] && !(oOn && o.pk === PK_DIGIT && o.pd === d)) sp.push({ pk: PK_DIGIT, d });
+        }
+        if (!(oOn && o.pk === PK_CRATE)) sp.push({ pk: PK_CRATE, d: 0 });
+        if (!bm.working && !bm.air && bm.legs !== L_LIE && !(oOn && o.pk === PK_HAT)) {
+          sp.push({ pk: PK_HAT, d: 0 });
+          sp.push({ pk: PK_HAT, d: 0 });
+        }
+        if (!sp.length) { b.wait = 5; continue; }
+        const s2 = sp[random(sp.length)];
+        b.pk = s2.pk; b.pd = s2.d;
+        b.px = s2.pk === PK_DIGIT ? BD_DX[s2.d] + BD_DW / 2 + frnd(-4.5, 4.5) : BD_CX0 + frnd(4, 17);
+        b.face = random(2) ? 1 : -1;
+        b.x = b.face > 0 ? -8 : 168;
+        b.y = frnd(4, 25);
+        b.st = B_FLY;
+        continue;
+      }
+      if (b.st === B_FLY) {
+        if (!bdPerchValid(b)) { bdScare(b); continue; }
+        const pp = bdPerchPos(b);
+        const dx = pp.x - b.x;
+        const dy = pp.y - b.y;
+        const d = Math.sqrt(dx * dx + dy * dy);
+        b.face = dx >= 0 ? 1 : -1;
+        const v = Math.min(d, 47 * dt);
+        b.x += (dx / Math.max(d, 0.01)) * v;
+        b.y += (dy / Math.max(d, 0.01)) * v + Math.sin(b.t * 6) * 0.2;
+        if (d < 1) {
+          b.st = B_PERCH;
+          b.t = 0;
+          if (b.pk === PK_HAT) bdEmote('!', 0.8);
+        }
+        continue;
+      }
+      if (b.st === B_PERCH) {
+        if (!bdPerchValid(b) || sleepy || wx) { bdScare(b); continue; }
+        const pp = bdPerchPos(b);
+        b.x = pp.x; b.y = pp.y;
+        if (b.pk === PK_HAT) { if (bm.working || bm.air || bm.moving || !bdCalm()) bdScare(b); }
+        else if ((bm.working || bm.air) && Math.abs(bm.x - b.x) < 15) bdScare(b);
+        if (b.hop > 0) b.hop -= dt; else if (frnd(0, 1) < dt * 0.35) b.hop = 0.25;
+        if (b.peck > 0) b.peck -= dt; else if (frnd(0, 1) < dt * 0.5) b.peck = 0.3;
+        if (frnd(0, 1) < dt * 0.3) b.face = -b.face;
+        continue;
+      }
+      const dx = b.tx - b.x;
+      const dy = b.ty - b.y;
+      const d = Math.max(Math.sqrt(dx * dx + dy * dy), 0.01);
+      const v = 80 * dt;
+      b.x += (dx / d) * v;
+      b.y += (dy / d) * v;
+      if (d < 3) b.st = B_AWAY;
+    }
+    if (bdKite.on) {
+      bdKite.t += dt;
+      if (bdKite.lost) {
+        bdKite.vy -= 15 * dt;
+        bdKite.vx += 10 * dt;
+        bdKite.x += bdKite.vx * dt;
+        bdKite.y += bdKite.vy * dt;
+        if (bdKite.y < -15 || bdKite.x > 175) bdKite.on = false;
+      } else {
+        const tx = bdKite.reel ? bm.hand[1].x : Math.min(bm.x + 45 + Math.sin(bdKite.t * 0.5) * 11, 152);
+        const ty = bdKite.reel ? bm.hand[1].y : 15 + Math.sin(bdKite.t * 0.9) * 5 + Math.sin(bdKite.t * 2.3) * 1.5;
+        const kk = bdKite.reel ? 8 : 2.2;
+        bdKite.vx += ((tx - bdKite.x) * kk - bdKite.vx * 2.2) * dt;
+        bdKite.vy += ((ty - bdKite.y) * kk - bdKite.vy * 2.2) * dt;
+        bdKite.x += bdKite.vx * dt;
+        bdKite.y += bdKite.vy * dt;
+        if (sleepy) bdKite.lost = true;
+      }
+    }
+    if (bdPlane.on) {
+      const ox = bdPlane.x;
+      const oy = bdPlane.y;
+      bdPlane.t += dt;
+      bdPlane.x += bdPlane.f * 52 * dt;
+      bdPlane.y = bdPlane.y0 - 39 * Math.sin(Math.min(bdPlane.t * 1.05, 1.5)) + Math.max(0, bdPlane.t - 1.4) * 16 + Math.sin(bdPlane.t * 4);
+      bdPlane.a = Math.atan2(bdPlane.y - oy, bdPlane.x - ox);
+      if (bdPlane.x < -10 || bdPlane.x > 170 || bdPlane.y > BD_GY) bdPlane.on = false;
+    }
+  }
+
+  function bdUpdate(dt, sec, sleepy) {
+    if (baOn && (ba.flags & F_IDLE) && (bdDiffN(bdTgt) > 0 || (!(ba.flags & F_PRE) && !sleepy && sec >= 52 && bdDiffN(bdNxt) > 0))) {
+      bdInterrupt();
+    }
+    resetPose(bp);
+    bm.moving = false;
+    for (let guard = 0; guard < 4; guard++) {
+      if (!baOn) {
+        if (!bq.length) bdBrain(sec, sleepy);
+        if (bq.length) {
+          ba = bq.shift();
+          baOn = true;
+        }
+      }
+      if (!baOn) break;
+      ba.t += dt;
+      if (bdStep(ba, dt, sleepy)) {
+        baOn = false;
+        ba = null;
+        resetPose(bp);
+        bm.moving = false;
+        continue;
+      }
+      break;
+    }
+    const wx = bdWeather();
+    if (wx === 4 && !bm.working && !bm.moving) bp.shiver = 1;
+    bdAnimate(dt, BD_G);
+    for (let i = 0; i < bdFly.length; i++) {
+      const f = bdFly[i];
+      if (!f.on) continue;
+      f.t += dt; f.vy += BD_G * dt; f.x += f.vx * dt; f.y += f.vy * dt; f.ang += f.va * dt;
+      if (f.t >= f.T) { f.on = false; sfx('bin'); bdCrateKick = 0.15; bdDust(f.x, BD_CTOP, 3); }
+    }
+    for (let i = 0; i < bdRk.length; i++) {
+      const r = bdRk[i];
+      if (!r.on) continue;
+      r.vy += 140 * dt; r.x += r.vx * dt; r.y += r.vy * dt;
+      if (random(100) < 70) bdPart(1, r.x, r.y + 1, frnd(-6, 6), frnd(4, 16), 0.3, C565(255, 200, 120), 40);
+      if (r.vy > -22 || r.y < 14) {
+        r.on = false;
+        sfx('boom');
+        for (let j = 0; j < 26; j++) {
+          const a = (j * 2 * PI) / 26 + frnd(-0.1, 0.1);
+          const v = frnd(26, 46);
+          bdPart(1, r.x, r.y, Math.cos(a) * v, Math.sin(a) * v, frnd(0.8, 1.3), (j & 1) ? r.col : mixc(r.col, COL_WHITE, 140), 34);
+        }
+      }
+    }
+    for (let i = 0; i < bdP.length; i++) {
+      const p = bdP[i];
+      if (!p.k) continue;
+      p.t += dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += p.g * dt;
+      if (p.k === 5) p.x += Math.sin(p.t * 5 + p.vx) * 12 * dt - p.vx * dt;
+      if (p.t >= p.life) p.k = 0;
+    }
+    if (bdCrateKick > 0) bdCrateKick -= dt;
+    bdSkyUpdate(dt, sleepy);
+  }
+
+  // ── 날씨 물리 ────────────────────────────────────────────────────────────
+  function bdBuildSurface() {
+    for (let x = 0; x < W; x++) bdSurf[x] = BD_GY;
+    for (let d = 0; d < 4; d++) {
+      for (let s = 0; s < 7; s++) {
+        if (!bdSlots[d * 7 + s]) continue;
+        const b = bdSlot(d, s);
+        const v = b.ang > 1;
+        const x0 = Math.trunc(b.x - (v ? 2.5 : 8.5));
+        const w = v ? 5 : 17;
+        const y0 = Math.trunc(b.y - (v ? 8.5 : 2.5));
+        for (let x = Math.max(0, x0 + 1); x < Math.min(W, x0 + w - 1); x++) {
+          if (y0 < bdSurf[x]) bdSurf[x] = y0;
+        }
+      }
+    }
+    for (let x = BD_CX0; x < BD_CX1; x++) {
+      if (BD_CTOP + 3 < bdSurf[x]) bdSurf[x] = BD_CTOP + 3;
+    }
+    const fr = bdFrame();
+    if (bm.umb) {
+      const cx = fr.sh.x + bm.face * 2.2;
+      const cy = fr.head.y - 6;
+      for (let x = Math.trunc(cx - 8); x <= Math.trunc(cx + 8); x++) {
+        if (x >= 0 && x < W) {
+          const dx = x - cx;
+          const sy = Math.trunc(cy - Math.sqrt(Math.max(0, 64 - dx * dx)) * 0.7);
+          if (sy < bdSurf[x]) bdSurf[x] = sy;
+        }
+      }
+    } else {
+      for (let x = Math.trunc(fr.head.x) - 3; x <= Math.trunc(fr.head.x) + 3; x++) {
+        if (x >= 0 && x < W) {
+          const sy = Math.trunc(fr.head.y - 3);
+          if (sy < bdSurf[x]) bdSurf[x] = sy;
+        }
+      }
+    }
+  }
+  function bdWeatherStep(dt, wx) {
+    bdBuildSurface();
+    const snow = wx === 4;
+    const rate = wx === 1 ? 22 : wx === 2 ? 60 : wx === 3 ? 110 : wx === 4 ? 16 : 0;
+    let spawn = rate * dt;
+    while (spawn > 0) {
+      if (spawn < 1 && frnd(0, 1) > spawn) break;
+      spawn -= 1;
+      for (let i = 0; i < bdDrops.length; i++) {
+        if (!bdDrops[i].on) {
+          bdDrops[i] = { x: frnd(-10, W), y: frnd(-6, 4), vy: snow ? frnd(12, 20) : frnd(130, 165), ph: frnd(0, 6.28), on: true };
+          break;
+        }
+      }
+    }
+    for (let i = 0; i < bdDrops.length; i++) {
+      const d = bdDrops[i];
+      if (!d.on) continue;
+      if (snow) { d.ph += dt * 2; d.x += Math.sin(d.ph) * 8 * dt; }
+      else d.x += d.vy * 0.12 * dt;
+      d.y += d.vy * dt;
+      const ix = Math.trunc(d.x);
+      if (ix < 0 || ix >= W) { if (d.y > 20) d.on = false; continue; }
+      if (d.y >= bdSurf[ix]) {
+        d.on = false;
+        if (snow) {
+          if (bdSnowY[ix] !== bdSurf[ix]) { bdSnowY[ix] = bdSurf[ix]; bdSnowD[ix] = 0; }
+          bdSnowD[ix] = Math.min(3, bdSnowD[ix] + 0.55);
+        } else {
+          for (let j = 0; j < 2; j++) bdPart(4, d.x, bdSurf[ix] - 1, frnd(-18, 18), frnd(-22, -8), 0.16, 0, 160);
+        }
+      }
+    }
+    for (let x = 0; x < W; x++) {
+      if (bdSnowD[x] <= 0) continue;
+      if (bdSnowY[x] !== bdSurf[x]) {
+        if (bdSnowD[x] > 0.8) bdPart(2, x, bdSnowY[x] - 1, frnd(-6, 6), 0, 0.5, 0, 120);
+        bdSnowD[x] = 0;
+        continue;
+      }
+      if (!snow) bdSnowD[x] -= dt * 0.05;
+    }
+    if (wx === 3) {
+      if (bdFlash > 0) bdFlash -= dt;
+      else if (random(1000) < 3) bdFlash = 0.3;
+    } else {
+      bdFlash = 0;
+    }
+  }
+
+  // ── 2관절 IK (bdIK) ───────────────────────────────────────────────────────
+  function bdIK(A, B, l1, l2, side) {
+    let bx = B.x, by = B.y;
+    let dx = bx - A.x;
+    let dy = by - A.y;
+    let d = Math.sqrt(dx * dx + dy * dy);
+    const mx = l1 + l2 - 0.01;
+    if (d > mx) {
+      bx = A.x + (dx / d) * mx;
+      by = A.y + (dy / d) * mx;
+      dx = bx - A.x;
+      dy = by - A.y;
+      d = mx;
+    }
+    d = Math.max(d, 0.01);
+    const a = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
+    const h = Math.sqrt(Math.max(0, l1 * l1 - a * a));
+    const px = A.x + (dx * a) / d;
+    const py = A.y + (dy * a) / d;
+    const j1 = { x: px - (dy * h) / d, y: py + (dx * h) / d };
+    const j2 = { x: px + (dy * h) / d, y: py - (dx * h) / d };
+    const s1 = side ? (j1.x - px) * side : j1.y;
+    const s2 = side ? (j2.x - px) * side : j2.y;
+    return { J: s1 >= s2 ? j1 : j2, E: { x: bx, y: by } };
+  }
+
+  // ── 캔버스 그리기 기본 도형 ──────────────────────────────────────────────
+  const canvas = document.getElementById('clockCanvas');
+  const ctx = canvas ? canvas.getContext('2d') : null;
+
+  let bdOX = 0;
+  let bdOY = SB;
+
+  function cap(x1, y1, x2, y2, wd, col, alpha = 1) {
+    ctx.strokeStyle = css(col, alpha);
+    ctx.lineWidth = wd;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x1 + bdOX, y1 + bdOY);
+    ctx.lineTo(x2 + bdOX, y2 + bdOY);
+    ctx.stroke();
+  }
+  function dot(x, y, r, col, alpha = 1) {
+    ctx.fillStyle = css(col, alpha);
+    ctx.beginPath();
+    ctx.arc(x + bdOX, y + bdOY, Math.max(0.25, r), 0, 2 * PI);
+    ctx.fill();
+  }
+  function fillRect(x, y, w, h, col, alpha = 1) {
+    ctx.fillStyle = css(col, alpha);
+    ctx.fillRect(x + bdOX, y + bdOY, w, h);
+  }
+  function fillRoundRect(x, y, w, h, r, col) {
+    const rx = x + bdOX;
+    const ry = y + bdOY;
+    const rr = Math.min(r, w / 2, h / 2);
+    ctx.fillStyle = css(col);
+    ctx.beginPath();
+    ctx.moveTo(rx + rr, ry);
+    ctx.lineTo(rx + w - rr, ry);
+    ctx.quadraticCurveTo(rx + w, ry, rx + w, ry + rr);
+    ctx.lineTo(rx + w, ry + h - rr);
+    ctx.quadraticCurveTo(rx + w, ry + h, rx + w - rr, ry + h);
+    ctx.lineTo(rx + rr, ry + h);
+    ctx.quadraticCurveTo(rx, ry + h, rx, ry + h - rr);
+    ctx.lineTo(rx, ry + rr);
+    ctx.quadraticCurveTo(rx, ry, rx + rr, ry);
+    ctx.closePath();
+    ctx.fill();
+  }
+  function fillTri(x1, y1, x2, y2, x3, y3, col) {
+    ctx.fillStyle = css(col);
+    ctx.beginPath();
+    ctx.moveTo(x1 + bdOX, y1 + bdOY);
+    ctx.lineTo(x2 + bdOX, y2 + bdOY);
+    ctx.lineTo(x3 + bdOX, y3 + bdOY);
+    ctx.closePath();
+    ctx.fill();
+  }
+  function drawTxt(s, x, y, col, align = 'left', size = 6.2) {
+    ctx.fillStyle = css(col);
+    ctx.font = `600 ${size}px monospace`;
+    ctx.textAlign = align;
+    ctx.textBaseline = 'top';
+    ctx.fillText(s, x + bdOX, y + bdOY);
+  }
+  function drawIconBell(x, y, col) {
+    dot(x, y - 1, 3, col);
+    fillRect(x - 3, y - 1, 7, 3, col);
+    fillRect(x - 4, y + 2, 9, 1, col);
+    fillRect(x - 1, y + 3, 2, 2, col);
+  }
+  function drawIconBattery(x, y, pct, frameCol) {
+    const fc = pct > 40 ? COL_OK : pct > 15 ? COL_WARN : COL_BAD;
+    ctx.strokeStyle = css(frameCol);
+    ctx.lineWidth = 0.9;
+    ctx.strokeRect(x + bdOX + 0.5, y + bdOY + 0.5, 15, 7);
+    fillRect(x + 16, y + 2, 2, 4, frameCol);
+    const w = Math.max(1, Math.trunc((12 * pct) / 100));
+    fillRect(x + 2, y + 2, w, 4, fc);
+  }
+  function drawDegText(s, x, y, col) {
+    ctx.font = '600 6.2px monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    const tw = ctx.measureText(s).width;
+    ctx.fillStyle = css(col);
+    ctx.fillText(s, x - 3.6 + bdOX, y + bdOY);
+    ctx.strokeStyle = css(col);
+    ctx.lineWidth = 0.75;
+    ctx.beginPath();
+    ctx.arc(x - 1.5 + bdOX, y + 1.8 + bdOY, 1.15, 0, 2 * PI);
+    ctx.stroke();
+    return tw;
+  }
+
+  // ── 부품 그리기 (막대, 크레이트, 인부, 날씨, 하늘) ────────────────────────
+  function bdBarRot(x, y, ang, col, outline, ol) {
+    const ux = Math.cos(ang) * BD_BL;
+    const uy = Math.sin(ang) * BD_BL;
+    if (outline) cap(x - ux, y - uy, x + ux, y + uy, BD_BW + 2, ol);
+    cap(x - ux, y - uy, x + ux, y + uy, BD_BW, col);
+    const nx = Math.sin(ang);
+    const ny = -Math.cos(ang);
+    cap(x - ux * 0.8 + nx, y - uy * 0.8 + ny, x + ux * 0.8 + nx, y + uy * 0.8 + ny, 1, mixc(COL_WHITE, col, 128));
+  }
+  function bdSlotBar(d, s, col, hi) {
+    const b = bdSlot(d, s);
+    const v = b.ang > 1;
+    const x0 = Math.trunc(b.x - (v ? 2.5 : 8.5));
+    const y0 = Math.trunc(b.y - (v ? 8.5 : 2.5));
+    const w = v ? 5 : 17;
+    const h = v ? 17 : 5;
+    fillRoundRect(x0, y0, w, h, 2, col);
+    if (hi) {
+      const c = mixc(COL_WHITE, col, 110);
+      if (v) fillRect(x0 + 1, y0 + 3, 1, 11, c);
+      else fillRect(x0 + 3, y0 + 1, 11, 1, c);
+    }
+  }
+  function bdDrawLying(ol) {
+    const s = bm.sc, x = bm.x, y = bm.gy, b = Math.sin(bdClock * 1.25) * 0.45;
+    const P2 = (a, c) => ({ x: x + a * s, y: y - c * s });
+    const head = P2(-8, 3.6);
+    const neck = P2(-4.5, 3.3 + b);
+    const hip = P2(3.5, 2.8);
+    const sg = [
+      [neck, hip], [hip, P2(7, 6)], [P2(7, 6), P2(10.5, 1.6)],
+      [hip, P2(7.5, 3.4)], [P2(7.5, 3.4), P2(11.5, 1.4)],
+      [neck, P2(-4.5, 1)], [P2(-4.5, 1), P2(-9, 1.2)],
+      [neck, P2(-1, 6.2 + b)], [P2(-1, 6.2 + b), P2(2.5, 4.4 + b)],
+    ];
+    const wo = 3.8 * s, wi = 1.8 * s;
+    for (const q of sg) cap(q[0].x, q[0].y, q[1].x, q[1].y, wo, ol);
+    dot(head.x, head.y, 4.8 * s, ol);
+    for (const q of sg) cap(q[0].x, q[0].y, q[1].x, q[1].y, wi, T.txt);
+    dot(head.x, head.y, Math.max(1.4, 3.5 * s), T.txt);
+    fillRect(lroundf(head.x) - 2, lroundf(head.y), 2, 1, C565(8, 12, 26));
+  }
+  function bdDrawUmbrella(fr, ol) {
+    const s = bm.sc;
+    const cx = fr.sh.x + bm.face * 2.2 * s;
+    const cy = fr.head.y - 6 * s;
+    const R = 8 * s;
+    const vf = 0.7;
+    const c = T.acc;
+    const rib = mixc(COL_WHITE, c, 90);
+    cap(cx, cy, bm.hand[0].x, bm.hand[0].y + 1.5 * s, Math.max(1, 1.2 * s), ol);
+    cap(cx, cy, bm.hand[0].x, bm.hand[0].y + 1.5 * s, Math.max(0.8, 0.9 * s), T.sub);
+    let px = cx - R, py = cy;
+    for (let i = 1; i <= 6; i++) {
+      const a = PI + (i * PI) / 6;
+      const nx = cx + Math.cos(a) * R;
+      const ny = cy + Math.sin(a) * R * vf;
+      cap(px, py, nx, ny, Math.max(1.6, 2.6 * s), c);
+      px = nx; py = ny;
+    }
+    cap(cx, cy - R * 0.7, cx, cy - R * 0.7 - 1.5, 1, rib);
+  }
+  function bdDrawMan(ol) {
+    if (bm.legs === L_LIE) { bdDrawLying(ol); return; }
+    const fr = bdFrame();
+    const f = bm.face;
+    const s = bm.sc;
+    const hip = { x: fr.hx, y: fr.hy };
+    const fy = fr.fy;
+    const L = [[null, null], [null, null]];
+    const leg = (i, fx, fyy, side) => {
+      const ik = bdIK(hip, { x: fx, y: fyy }, 6.5 * s, 6 * s, side);
+      L[i][0] = ik.J; L[i][1] = ik.E;
+    };
+    for (let i = 0; i < 2; i++) {
+      const sgn = i ? 1 : -1;
+      switch (bm.legs) {
+        case L_WALK: {
+          const p = bm.ph + i * PI;
+          leg(i, hip.x + f * Math.sin(p) * 3.2 * s, fy - Math.max(0, Math.cos(p)) * 2.2 * s, f);
+          break;
+        }
+        case L_AIR: {
+          const up = bm.vy > 0;
+          leg(i, hip.x + (-f * (up ? 2 : 1) + sgn * 1.3) * s, hip.y + (up ? 8 : 10.5) * s, f);
+          break;
+        }
+        case L_FRONT:
+          leg(i, hip.x + sgn * Math.max(2, 2.6 * s), fy, sgn);
+          break;
+        case L_CROSS:
+          leg(i, hip.x + f * (i ? 0.4 : 2.6) * s, fy, f);
+          break;
+        case L_TAP:
+          leg(i, hip.x + f * (i ? 2.4 : -1) * s, fy - (i && bm.kick ? 1.5 * s : 0), f);
+          break;
+        case L_SIT: {
+          const kx = hip.x + sgn * 2.6 * s;
+          const ky = hip.y + 1.2 * s;
+          L[i][0] = { x: kx, y: ky };
+          L[i][1] = { x: kx + sgn * 0.4 * s, y: ky + (6 - Math.max(0, Math.sin(bdClock * 5 + i * PI)) * 2.4) * s };
+          break;
+        }
+        default:
+          leg(i, hip.x + f * (i ? 1.6 : -1.2) * s, fy, f);
+          break;
+      }
+    }
+    const A = [[null, null], [null, null]];
+    for (let i = 0; i < 2; i++) {
+      const ik = bdIK(fr.sh, bm.hand[i], 5 * s, 5 * s, bm.front ? (i ? 1 : -1) : 0);
+      A[i][0] = ik.J; A[i][1] = ik.E;
+    }
+    const ink = T.txt;
+    const wo = 3.8 * s;
+    const wi = 1.8 * s;
+    if (bm.umb) bdDrawUmbrella(fr, ol);
+    for (let pass = 0; pass < 2; pass++) {
+      const w = pass ? wi : wo;
+      const c = pass ? ink : ol;
+      for (let i = 0; i < 2; i++) {
+        cap(hip.x, hip.y, L[i][0].x, L[i][0].y, w, c);
+        cap(L[i][0].x, L[i][0].y, L[i][1].x, L[i][1].y, w, c);
+      }
+      cap(hip.x, hip.y, fr.neck.x, fr.neck.y, w, c);
+      if (pass && bm.carry) bdBarRot(bm.bar.x, bm.bar.y, bm.bar.ang, T.pri, true, ol);
+      for (let i = 0; i < 2; i++) {
+        cap(fr.sh.x, fr.sh.y, A[i][0].x, A[i][0].y, w, c);
+        cap(A[i][0].x, A[i][0].y, A[i][1].x, A[i][1].y, w, c);
+      }
+      if (!pass) {
+        dot(fr.head.x, fr.head.y, Math.max(2.2, 4.8 * s), ol);
+        if (bm.scarf) {
+          const back = bm.front ? -1 : -f;
+          const flow = bdCl((bm.moving ? (bm.run ? 1 : 0.6) : 0) + (bm.air ? 0.8 : 0), 0, 1);
+          const flap = Math.sin(bdClock * 14) * (0.3 + flow);
+          const s1 = { x: fr.neck.x + back * 3.5 * s, y: fr.neck.y + (1 + (1 - flow) * 3 + flap * 0.25) * s };
+          const s2 = { x: fr.neck.x + back * (4.5 + flow * 3) * s, y: fr.neck.y + (2 + (1 - flow) * 6 + flap * 0.5) * s };
+          cap(fr.neck.x, fr.neck.y, s1.x, s1.y, Math.max(1.1, 2.2 * s), bm.scarf);
+          cap(s1.x, s1.y, s2.x, s2.y, Math.max(0.9, 1.8 * s), bm.scarf);
+        }
+      }
+    }
+    dot(fr.head.x, fr.head.y, Math.max(1.45, 3.5 * s), ink);
+    const hx = fr.head.x, hy = fr.head.y;
+    if (bm.hat) {
+      const hc = T.pri;
+      cap(hx - 1.8 * s, hy - 2.4 * s, hx + 1.8 * s, hy - 2.4 * s, Math.max(1.6, 3.8 * s), hc);
+      const l = bm.front ? 4.75 : (f > 0 ? 3.5 : 5.5);
+      const r = bm.front ? 4.75 : (f > 0 ? 5.5 : 3.5);
+      cap(hx - l * s, hy - 0.8 * s, hx + r * s, hy - 0.8 * s, Math.max(0.9, 1.1 * s), hc);
+    }
+    const eye = C565(8, 12, 26);
+    const ex = [bm.front ? -1.4 : f * 0.5, bm.front ? 1.4 : f * 2.1];
+    const closed = bm.eyes === E_CLOSED || bm.blink < 0.13;
+    const happy = bm.eyes === E_HAPPY;
+    const wide = bm.eyes === E_WIDE || (bm.emoteT > 0.5 && bm.emote === '!');
+    for (const e of ex) {
+      const px = lroundf(hx + e - 0.5);
+      const py = lroundf(hy - (bm.hat ? 0 : 1));
+      if (wide) fillRect(px, py, 2, 2, eye);
+      else if (closed) fillRect(bm.front ? px - (e < 0 ? 1 : 0) : px, py + 1, 2, 1, eye);
+      else fillRect(px, py, 1, 2, eye);
+    }
+    if (happy && !closed && bm.front) {
+      const mx = lroundf(hx - 0.5), my = lroundf(hy + 1.2);
+      fillRect(mx - 1, my, 1, 1, eye);
+      fillRect(mx, my + 1, 1, 1, eye);
+      fillRect(mx + 1, my, 1, 1, eye);
+    }
+    if (bm.emoteT > 0 && bm.emote) {
+      const bob = Math.max(0, bm.emoteT - 0.9) * 10;
+      const ey = Math.trunc(hy - 15 - bob);
+      const ea = Math.trunc(Math.min(1, bm.emoteT * 4) * 255);
+      drawTxt(bm.emote, Math.trunc(hx) - 2, ey, mixc(T.acc, bdBg(ey), ea));
+    }
+    if (bm.run && bm.working) {
+      const q = fmodf(bdClock, 0.6) / 0.6;
+      const sy = Math.trunc(hy - 2 + q * 5);
+      dot(hx - f * 4.5, sy, 1, mixc(T.acc, bdBg(sy), Math.trunc((1 - q) * 255)));
+    }
+  }
+  function bdDrawCrate(front) {
+    const k = bdCrateKick > 0 ? -1 : 0;
+    const top = BD_CTOP + k;
+    const bg = bdBg(90);
+    if (!front) {
+      const ib = mixc(T.dim, bg, 90);
+      fillRect(BD_CX0, top, BD_CX1 - BD_CX0, BD_GY - top, ib);
+      bdBarRot(139, top - 1, -1.1, mixc(T.pri, bg, 190), false, bg);
+      bdBarRot(146, top - 2.5, -0.35, mixc(T.pri, bg, 215), false, bg);
+      bdBarRot(152, top - 0.5, 0.95, mixc(T.pri, bg, 180), false, ib);
+      return;
+    }
+    const wood = mixc(T.sub, T.dim, 64);
+    fillRect(BD_CX0, top + 3, BD_CX1 - BD_CX0, BD_GY - top - 3, mixc(T.dim, bdBg(92), 140));
+    ctx.strokeStyle = css(wood);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(BD_CX0 + bdOX + 0.5, top + 3 + bdOY + 0.5, BD_CX1 - BD_CX0 - 1, BD_GY - top - 4);
+    fillRect(BD_CX0 + 1, top + 8, BD_CX1 - BD_CX0 - 2, 1, mixc(wood, bg, 180));
+    cap(BD_CX0 + 2, top + 4, BD_CX1 - 2, BD_GY - 1, 0.9, mixc(wood, bg, 115));
+  }
+  function bdDrawWeather(wx) {
+    const drop = mixc(C565(170, 205, 255), bdBg(40), 190);
+    const snowC = C565(236, 240, 250);
+    for (let i = 0; i < bdDrops.length; i++) {
+      const d = bdDrops[i];
+      if (!d.on) continue;
+      if (wx === 4) fillRect(Math.trunc(d.x), Math.trunc(d.y), 1, 1, snowC);
+      else fillRect(Math.trunc(d.x), Math.trunc(d.y) - 3, 1, 3, drop);
+    }
+    for (let x = 0; x < W; x++) {
+      if (bdSnowD[x] >= 0.5) {
+        const h = Math.trunc(bdSnowD[x] + 0.5);
+        fillRect(x, bdSnowY[x] - h, 1, h, snowC);
+      }
+    }
+  }
+  let bdSun = { rise: -1, set: -1 };
+  let bdSunMin = -1;
+  function bdDrawSky(tInfo) {
+    if (bdSunMin !== tInfo.min) {
+      bdSunMin = tInfo.min;
+      bdSun = sunToday(tInfo);
+    }
+    if (bdSun.rise < 0 || bdSun.set < 0) return;
+    const now = tInfo.hour * 60 + tInfo.min;
+    const rise = bdSun.rise;
+    const set = bdSun.set;
+    const day = rise < set ? (now >= rise && now < set) : (now >= rise || now < set);
+    const span = day ? (set - rise + 1440) % 1440 : (rise - set + 1440) % 1440;
+    const from = day ? rise : set;
+    const f = (((now - from + 1440) % 1440) + tInfo.sec / 60) / Math.max(1, span);
+    const x = 12 + f * 136;
+    const y = 38 - Math.sin(f * PI) * 24;
+    if (day) {
+      const c = mixc(C565(255, 214, 120), T.pri, 140);
+      const grad = ctx.createRadialGradient(x + bdOX, y + bdOY, 0.5, x + bdOX, y + bdOY, 8);
+      grad.addColorStop(0, css(c, 0.35));
+      grad.addColorStop(1, css(c, 0));
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x + bdOX, y + bdOY, 8, 0, 2 * PI);
+      ctx.fill();
+      dot(x, y, 2.4, c);
+    } else {
+      const ph = moonPhase(tInfo.epochSec);
+      const lit = (1 - Math.cos(ph * 2 * PI)) / 2;
+      const c = C565(222, 226, 238);
+      const sh = bdBg(Math.trunc(y));
+      dot(x, y, 2.6, c);
+      dot(x + (ph < 0.5 ? -1 : 1) * 5.2 * lit, y, 2.7, sh);
+    }
+  }
+  function bdCloudAt(x, y, sc, col, a) {
+    const c = [[-5.5, 1, 3.5], [0, -1.5, 4.75], [5.5, 0.5, 3.75], [2, 2.5, 3], [-2, 2.5, 3]];
+    const alpha = a / 255;
+    for (const q of c) dot(x + q[0] * sc, y + q[1] * sc, q[2] * sc, col, alpha);
+  }
+  function bdBirdPass(b, col, g) {
+    const f = b.face;
+    const x = b.x;
+    const y = b.y - (b.hop > 0 ? Math.sin((b.hop / 0.25) * PI) * 1.5 : 0);
+    if (b.st === B_PERCH) {
+      cap(x - f * 1.5, y - 1.75, x - f * 3.5, y - 1.25, 0.9 + g, col);
+      dot(x, y - 1.9, 1.65 + g / 2, col);
+      const hx = x + f * 1.6;
+      const hy = y - 3.5 + (b.peck > 0 ? 1.5 : 0);
+      dot(hx, hy, 1.15 + g / 2, col);
+      cap(hx + f, hy + 0.15, hx + f * 2.1, hy + 0.4, 0.7 + g, g > 0 ? col : T.acc);
+    } else {
+      const a = Math.sin(b.flap);
+      dot(x, y, 1.3 + g / 2, col);
+      dot(x + f * 1.6, y - 0.6, 0.95 + g / 2, col);
+      cap(x - f * 0.5, y, x - f * 4, y - 3 * a - 0.5, 0.85 + g, col);
+      cap(x + f * 0.5, y, x + f * 3.5, y - 3 * a - 0.5, 0.85 + g, col);
+    }
+  }
+  function bdDrawAir(sleepy) {
+    if (bdKite.on) {
+      const h = bdKite.lost ? { x: bdKite.x - 10, y: bdKite.y + 15 } : bm.hand[1];
+      const mx = (h.x + bdKite.x) / 2;
+      const my = (h.y + bdKite.y) / 2 + 5;
+      const str = mixc(T.txt, bdBg(Math.trunc(my)), 170);
+      cap(h.x, h.y, mx, my, 0.8, str);
+      cap(mx, my, bdKite.x, bdKite.y + 4.5, 0.8, str);
+      const kx = Math.trunc(bdKite.x), ky = Math.trunc(bdKite.y);
+      fillTri(kx, ky - 5, kx - 4, ky, kx, ky + 5, C565(255, 90, 110));
+      fillTri(kx, ky - 5, kx + 4, ky, kx, ky + 5, C565(255, 198, 30));
+      for (let i = 1; i <= 3; i++) {
+        dot(bdKite.x - i * 2.5, bdKite.y + 5.5 + i * 2 + Math.sin(bdKite.t * 6 + i), 0.8, C565(59, 224, 192));
+      }
+    }
+    if (bdPlane.on) {
+      const c = Math.cos(bdPlane.a), sn = Math.sin(bdPlane.a);
+      const P2 = (u, v) => ({ x: bdPlane.x + u * c - v * sn, y: bdPlane.y + u * sn + v * c });
+      const n = P2(4, 0), b1 = P2(-3, -1.75), b2 = P2(-3, 1.25), m = P2(-2.5, 0);
+      fillTri(n.x, n.y, b1.x, b1.y, m.x, m.y, COL_WHITE);
+      fillTri(n.x, n.y, m.x, m.y, b2.x, b2.y, C565(190, 200, 222));
+    }
+    for (const b of bdBirds) {
+      if (b.st !== B_AWAY) {
+        bdBirdPass(b, C565(10, 14, 28), 1.1);
+        bdBirdPass(b, sleepy ? T.sub : C565(240, 242, 248), 0);
+      }
+    }
+  }
+
+  // ── 상단 상태바 (s_pages.h drawStatusBar, Buddy 제외) ────────────────────
+  function drawStatusBar(tInfo) {
+    bdOX = 0; bdOY = 0;
+    const sb = mixc(T.card, T.bgTop, 110);
+    fillRect(0, 0, W, SB, sb);
+    fillRect(0, SB - 1, W, 1, mixc(T.pri, sb, 60));
+    const dayStr = `${DAYS_EN[tInfo.wday]} ${String(tInfo.mday).padStart(2, '0')}`;
+    drawTxt(dayStr, 4, 4, T.pri, 'left', 6.2);
+    const vis = 16;
+    const x0 = 104 - vis * 3;
+    for (let i = 0; i < vis; i++) {
+      const x = x0 + i * 3;
+      if (i === 0) fillRect(x - 1, 6, 3, 4, T.pri);
+      else fillRect(x, 8, 1, 1, T.dim);
+    }
+    drawIconBattery(138, 4, 82, T.sub);
+    bdOX = 0; bdOY = SB;
+  }
+
+  // ── 시계 제어 상태 ───────────────────────────────────────────────────────
+  let bdFake = false;
+  let bdFakeT = 0; // epoch seconds (float)
+  let bdScale = 1;
+  let bdDemo = false;
+  let bdDemoStep = 0;
+  let bdDemoT = 0;
+  let activeSceneKey = 'now';
+  // ── 진짜 날씨 (Open-Meteo, 열쇠·가입 없음). '지금 시각' 화면에만 쓰고, 장면 버튼은 예시 날씨 그대로 ──
+  const WX_EVERY = 15 * 60e3, WX_RETRY = 60e3, WX_STALE = 2 * 3600e3;
+  const wxNow = { mode: 1, temp: null, name: '', at: 0, stamp: '' };
+  let wxPlace = { lat: SEOUL_LAT, lon: SEOUL_LON, name: '서울' };
+  const CITIES = { // 월하창 지역 목록과 같음
+    '서울': [37.5665, 126.978], '용인 처인구': [37.2343, 127.2017], '인천': [37.4563, 126.7052], '수원': [37.2636, 127.0286], '성남': [37.42, 127.1267], '용인': [37.2411, 127.1776], '고양': [37.6584, 126.832], '화성': [37.1995, 126.8312], '안산': [37.3219, 126.8309], '의정부': [37.7381, 127.0337], '남양주': [37.636, 127.2165], '파주': [37.76, 126.78], '김포': [37.6153, 126.7156], '평택': [36.9921, 127.1129], '대전': [36.3504, 127.3845], '세종': [36.48, 127.289], '청주': [36.6424, 127.489], '천안': [36.8151, 127.1139], '대구': [35.8714, 128.6014], '부산': [35.1796, 129.0756], '울산': [35.5384, 129.3114], '광주': [35.1595, 126.8526], '전주': [35.8242, 127.148], '창원': [35.228, 128.6811], '김해': [35.2285, 128.8894], '포항': [36.019, 129.3435], '경주': [35.8562, 129.2247], '춘천': [37.8813, 127.7298], '원주': [37.3422, 127.9202], '강릉': [37.7519, 128.8761], '제주': [33.4996, 126.5312], '서귀포': [33.2541, 126.56] };
+  let wxAsk = 0;
+  let wxSeq = 0, wxTimer = 0, wxNote = '';
+
+  // WMO 날씨 번호 → 인부 시계 날씨 (1 맑음, 2 이슬비, 3 비, 4 폭풍, 5 눈)
+  function wxFromCode(c) {
+    if (c >= 95) return [4, '천둥번개'];
+    if (c === 85 || c === 86 || (c >= 71 && c <= 77)) return [5, '눈'];
+    if (c === 82) return [4, '세찬 소나기'];
+    if ((c >= 61 && c <= 67) || c === 80 || c === 81) return [3, '비'];
+    if (c >= 51 && c <= 57) return [2, '이슬비'];
+    if (c === 45 || c === 48) return [1, '안개'];
+    return [1, c === 3 ? '흐림' : c === 2 ? '구름 조금' : '맑음'];
+  }
+  function wxShow() {
+    const el = document.getElementById('wxText');
+    if (!el) return;
+    el.textContent = wxNote || (wxNow.temp === null ? `${wxPlace.name} 날씨를 받는 중…`
+      : `${wxPlace.name} 지금: ${wxNow.name} ${wxNow.temp}° (${wxNow.stamp} 기준)`);
+  }
+  function wxApply() {
+    if (activeSceneKey === 'now' && !bdDemo) bdWxMode = wxNow.mode;
+    drawAccum = 1;
+  }
+  async function wxLoad() {
+    if (typeof fetch !== 'function') return;
+    const seq = ++wxSeq;
+    clearTimeout(wxTimer);
+    let wait = WX_RETRY;
+    const ac = new AbortController(), kill = setTimeout(() => ac.abort(), 10000);
+    try {
+      const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${wxPlace.lat.toFixed(1)}&longitude=${wxPlace.lon.toFixed(1)}&current=temperature_2m,weather_code&timezone=auto`, { signal: ac.signal });
+      if (!r.ok) throw new Error(r.status);
+      const c = (await r.json()).current;
+      if (seq !== wxSeq) return;
+      if (!Number.isFinite(c.temperature_2m) || !Number.isFinite(c.weather_code)) throw new Error('값 없음');
+      [wxNow.mode, wxNow.name] = wxFromCode(c.weather_code);
+      wxNow.temp = Math.round(c.temperature_2m) || 0; // -0 방지
+      wxNow.stamp = String(c.time).slice(11, 16);
+      wxNow.at = Date.now();
+      wxNote = '';
+      wait = WX_EVERY;
+      wxApply();
+    } catch (e) {
+      if (seq !== wxSeq) return;
+      // 잠깐 끊긴 건 마지막 날씨를 유지, 2시간 넘으면 지운다
+      if (!wxNow.at || Date.now() - wxNow.at > WX_STALE) {
+        wxNow.temp = null; wxNow.mode = 1; wxNow.at = 0;
+        wxNote = '날씨를 못 받아 맑음으로 보여 드립니다 (시계는 정상)';
+        wxApply();
+      }
+    } finally { clearTimeout(kill); }
+    wxShow();
+    wxTimer = setTimeout(wxLoad, wait);
+  }
+  function wxSetPlace(p) {
+    wxPlace = p; if (p.name in CITIES) { try { localStorage.setItem('worker-city', p.name); } catch (e) { /* 저장 못 해도 동작 */ } }
+    wxNow.temp = null; wxNow.at = 0; wxNow.mode = 1; wxNote = '';
+    wxApply(); wxShow(); wxLoad();
+  }
+  function wxInit() {
+    const b = document.getElementById('selPlace');
+    if (b && b.options) {
+      b.innerHTML = Object.keys(CITIES).map((n) => `<option value="${n}">날씨: ${n}</option>`).join('') + '<option value="here">날씨: 내 위치</option>';
+      let saved = null;
+      try { saved = localStorage.getItem('worker-city'); } catch (e) { /* 없으면 서울 */ }
+      if (Object.prototype.hasOwnProperty.call(CITIES, saved)) wxPlace = { lat: CITIES[saved][0], lon: CITIES[saved][1], name: saved };
+      b.value = wxPlace.name;
+      b.addEventListener('change', () => {
+        const c = CITIES[b.value];
+        const ask = ++wxAsk; // 늦게 온 위치 응답이 새로 고른 도시를 덮지 않게
+        if (c) { wxSetPlace({ lat: c[0], lon: c[1], name: b.value }); return; }
+        const no = () => {
+          if (ask !== wxAsk) return;
+          b.value = wxPlace.name in CITIES ? wxPlace.name : '서울';
+          wxNote = `위치를 알 수 없어 ${wxPlace.name} 날씨를 보여 드립니다`; wxShow();
+          setTimeout(() => { if (ask === wxAsk) { wxNote = ''; wxShow(); } }, 6000);
+        };
+        if (!navigator.geolocation) { no(); return; }
+        wxNote = '위치를 확인하는 중…'; wxShow();
+        navigator.geolocation.getCurrentPosition(
+          (g) => { if (ask === wxAsk) wxSetPlace({ lat: g.coords.latitude, lon: g.coords.longitude, name: '내 위치' }); },
+          no, { timeout: 15000, maximumAge: 3600e3 });
+      });
+    }
+    if (typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && Date.now() - wxNow.at > WX_EVERY) wxLoad();
+    });
+    wxShow();
+    wxLoad();
+  }
+
+
+  let simMs = 0;
+
+  function epochToSeoulTm(epochSec) {
+    const d = new Date((epochSec + SEOUL_OFFSET_S) * 1000);
+    return {
+      year: d.getUTCFullYear(),
+      month: d.getUTCMonth(),
+      mday: d.getUTCDate(),
+      wday: d.getUTCDay(),
+      hour: d.getUTCHours(),
+      min: d.getUTCMinutes(),
+      sec: d.getUTCSeconds(),
+      yday: getDayOfYear(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()),
+      epochSec,
+    };
+  }
+  function makeSeoulEpoch(year, month, mday, h, m, s) {
+    return Date.UTC(year, month, mday, h, m, s) / 1000 - SEOUL_OFFSET_S;
+  }
+  function getCurrentTimeInfo() {
+    if (bdFake) {
+      const t = epochToSeoulTm(bdFakeT);
+      return { t, secF: t.sec + (bdFakeT - Math.floor(bdFakeT)) };
+    }
+    const nowSec = Date.now() / 1000;
+    const t = epochToSeoulTm(nowSec);
+    return { t, secF: t.sec + (nowSec - Math.floor(nowSec)) };
+  }
+
+  function resetWorkerFresh(t) {
+    if (!bdBuilt) { bdSnap(); bdBuilt = true; }
+    bm = makeMan();
+    bp = makePose();
+    bdClear();
+    bm.id = 0; bm.world = true; bm.active = true; bm.hat = true; bm.scarf = C565(255, 154, 61);
+    bm.x = 66; bm.face = 1; bm.blink = 3; bm.gy = BD_GY; bm.sc = 1;
+    bm.hand = [{ x: 66, y: 85 }, { x: 66, y: 85 }];
+    bdClaims.fill(-1);
+    for (const f of bdFly) f.on = false;
+    for (const p of bdP) p.k = 0;
+    for (const d of bdDrops) d.on = false;
+    for (const r of bdRk) r.on = false;
+    for (const b of bdBirds) { b.st = B_AWAY; b.wait = 20; b.t = 0; b.hop = 0; b.peck = 0; b.flap = 0; }
+    bdBirds[0].wait = frnd(4, 10);
+    bdKite.on = false; bdKite.lost = false; bdKite.reel = false;
+    bdPlane.on = false;
+    bdCloudKind = -1;
+    bdSnowD.fill(0); bdSnowY.fill(0);
+    for (const st of bdStars) {
+      st.x = random(2, 158);
+      st.y = random(2, 44);
+      st.p = random(256);
+    }
+    bdFireHour = t.min === 0 ? t.hour : -1;
+  }
+
+  function bdTimeTo(h, m, sec) {
+    const base = epochToSeoulTm(Date.now() / 1000);
+    bdFakeT = makeSeoulEpoch(base.year, base.month, base.mday, h, m, sec);
+    bdFake = true;
+    bdDigits(h, m, bdTgt);
+    bdSnap();
+    bdBuilt = true;
+    bdClear();
+    bm.carry = false; bm.working = false; bm.run = false;
+    bdRelease();
+    bdFireHour = -1;
+    bdKite.on = false;
+    bdPlane.on = false;
+    bdSnowD.fill(0); bdSnowY.fill(0);
+    for (const d of bdDrops) d.on = false;
+    for (const p of bdP) p.k = 0;
+    for (const r of bdRk) r.on = false;
+    for (const f of bdFly) f.on = false;
+  }
+
+  function startSceneIndex(idx) {
+    const c = BD_SCENES[idx % BD_SCENES.length];
+    bdDemoT = c.dur;
+    bdWxMode = c.wx;
+    bdTimeTo(c.h, c.m, c.s);
+    if (!bdSeenMs) {
+      resetWorkerFresh(epochToSeoulTm(bdFakeT));
+      bdSeenMs = simMs || 1;
+    }
+    if (c.extra === 1) {
+      bdWalk(frnd(15, 60), F_IDLE);
+      bdPush(bdMk(A_KITE, F_IDLE, 11));
+    }
+    if (c.extra === 2) {
+      bdPush(bdMk(A_LEAN, F_IDLE, 14));
+      for (const b of bdBirds) { b.st = B_AWAY; b.wait = frnd(0, 2); }
+    }
+    if (c.extra === 3) {
+      bdPush(bdMk(A_PLANE, F_IDLE));
+    }
+  }
+
+  function bdDemoNext() {
+    startSceneIndex(bdDemoStep % BD_SCENES.length);
+    bdDemoStep++;
+  }
+
+  function startRealTime() {
+    bdDemo = false;
+    bdFake = false;
+    bdWxMode = wxNow.mode; // 진짜 날씨
+    const cur = getCurrentTimeInfo().t;
+    bdDigits(cur.hour, cur.min, bdTgt);
+    bdSnap();
+    bdBuilt = true;
+    bdClear();
+    bm.carry = false; bm.working = false; bm.run = false;
+    bdRelease();
+    bdFireHour = cur.min === 0 ? cur.hour : -1;
+    bdKite.on = false; bdPlane.on = false;
+    bdSnowD.fill(0); bdSnowY.fill(0);
+    for (const d of bdDrops) d.on = false;
+  }
+
+  // ── 상태 업데이트 (그리기와 분리: 보드 속도 흉내 시에도 동작 시간 유지) ─
+  function stepBuilder(rdt) {
+    const clamped = Math.min(rdt, 0.05);
+    const dt = clamped * bdScale;
+    simMs += clamped * 1000;
+
+    if (bdDemo) {
+      bdDemoT -= clamped;
+      if (bdDemoT <= 0) bdDemoNext();
+    }
+    if (bdFake) {
+      bdFakeT += dt;
+    }
+
+    const { t, secF } = getCurrentTimeInfo();
+    bdClock = fmodf(bdClock + dt, (32 * PI) / 5);
+    bdMin = t.min;
+    bdHour = t.hour;
+    bdDigits(t.hour, t.min, bdTgt);
+    {
+      let m = t.min + 1;
+      let h = t.hour;
+      if (m === 60) { m = 0; h = (h + 1) % 24; }
+      bdDigits(h, m, bdNxt);
+    }
+    const sleepy = t.hour >= 23 || t.hour < 7;
+    sndSleepy = sleepy;
+    if (!bdSeenMs) {
+      resetWorkerFresh(t);
+    }
+    bdSeenMs = simMs || 1;
+    bdUpdate(dt, t.sec, sleepy);
+    const wx = bdWeather();
+    bdWeatherStep(dt, wx);
+    return { t, secF, sleepy, wx };
+  }
+
+  // ── 프레임 그리기 (1280x800, 좌우 140px 여백 + 1000x800 시계 영역) ────────
+  function drawBuilder(state) {
+    if (!ctx) return;
+    const { t, secF, sleepy, wx } = state;
+
+    // 1280x800 전체 배경색 (좌우 140px 포함)
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, 800);
+    bgGrad.addColorStop(0, css(T.bgTop));
+    bgGrad.addColorStop(1, css(T.bgBot));
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, 1280, 800);
+
+    // 160x128 논리 좌표를 1000x800 영역(x=140..1140)으로 정확히 6.25배 확대
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(140, 0, 1000, 800);
+    ctx.clip();
+    ctx.translate(140, 0);
+    ctx.scale(6.25, 6.25);
+
+    // 상단 상태바 (SB = 16)
+    drawStatusBar(t);
+
+    // Builder 영역 (y = SB..H)
+    bdOX = 0; bdOY = SB;
+    const elev = solarElevAt(t.hour + t.min / 60 + t.sec / 3600, t.yday);
+    if (elev < -4 || true) {
+      const qp = (Math.floor(simMs / 250) * 0.27) % (2 * PI);
+      for (const st of bdStars) {
+        const a = 0.25 + 0.3 * Math.sin(qp + st.p * 0.0246);
+        fillRect(st.x, st.y, 1, 1, sleepy ? T.sub : COL_WHITE, a);
+      }
+    }
+    if (bdFlash > 0) {
+      const fl = mixc(C565(200, 210, 255), bdBg(30), Math.min(255, Math.trunc(bdFlash * 300)));
+      fillRect(0, 0, W, BD_GY, fl);
+    }
+    bdDrawSky(t);
+    if (!sleepy) {
+      for (let i = 0; i < bdNCloud; i++) {
+        const c = bdClouds[i];
+        bdCloudAt(c.x, c.y, c.s * 0.5, wx >= 2 && wx <= 3 ? C565(150, 160, 178) : COL_WHITE, wx >= 2 && wx <= 3 ? 190 : 120);
+      }
+    }
+    // 바닥선 및 하단 날짜·온도 예시
+    fillRect(0, BD_GY, W, 1, mixc(T.dim, bdBg(BD_GY - 1), 230));
+    const IY = BD_GY + Math.trunc((CH - BD_GY) / 2) - 3;
+    const dateStr = `${DAYS_EN[t.wday]} ${String(t.mday).padStart(2, '0')} ${MONTHS_EN[t.month]}`;
+    drawTxt(dateStr, 4, IY, T.sub);
+    drawDegText(String(activeSceneKey === 'now' && !bdDemo ? (wxNow.temp === null ? '--' : wxNow.temp) : EXAMPLE_TEMP_C), 156, IY, T.sub);
+
+    // 상단 알람 예시 및 AM/PM
+    let alarmStr = '';
+    if (S.h24) {
+      alarmStr = `ALARM ${String(EXAMPLE_ALARM_H).padStart(2, '0')}:${String(EXAMPLE_ALARM_M).padStart(2, '0')}`;
+    } else {
+      let hh = EXAMPLE_ALARM_H % 12;
+      if (!hh) hh = 12;
+      alarmStr = `ALARM ${hh}:${String(EXAMPLE_ALARM_M).padStart(2, '0')}`;
+    }
+    drawIconBell(7, 7, T.sub);
+    drawTxt(alarmStr, 14, 4, T.sub);
+    if (!S.h24) drawTxt(t.hour < 12 ? 'AM' : 'PM', 156, 4, T.sub, 'right');
+
+    // 숫자 막대 (빈 칸 고스트 -> 채워진 막대)
+    for (let d = 0; d < 4; d++) {
+      for (let s = 0; s < 7; s++) {
+        if (!bdSlots[d * 7 + s]) bdSlotBar(d, s, mixc(T.dim, bdBg(70), 115), false);
+      }
+    }
+    for (let d = 0; d < 4; d++) {
+      for (let s = 0; s < 7; s++) {
+        if (bdSlots[d * 7 + s]) bdSlotBar(d, s, T.pri, true);
+      }
+    }
+    // 콜론 깜빡임
+    const on = secF - Math.floor(secF) < 0.5;
+    for (const y of [BD_TOP + 13, BD_TOP + 32]) {
+      dot(BD_COLX, y, 2.3, on ? T.pri : mixc(T.pri, bdBg(y), 64));
+    }
+    // 크레이트 뒤
+    bdDrawCrate(false);
+    // 날아가는 막대 & 불꽃 로켓
+    for (const f of bdFly) {
+      if (f.on) bdBarRot(f.x, f.y, f.ang, T.pri, true, bdBg(Math.trunc(f.y)));
+    }
+    for (const r of bdRk) {
+      if (r.on) {
+        dot(r.x, r.y, 1.2, COL_WHITE);
+        cap(r.x, r.y, r.x - r.vx * 0.03, r.y - r.vy * 0.03, 1, r.col);
+      }
+    }
+    // 인부
+    bdDrawMan(bdBg(Math.trunc(BD_GY - bm.h - 12)));
+    // 크레이트 앞, 날씨, 연·종이비행기·새
+    bdDrawCrate(true);
+    bdDrawWeather(wx);
+    bdDrawAir(sleepy);
+    // 파티클
+    for (const p of bdP) {
+      if (!p.k) continue;
+      const a = 1 - p.t / p.life;
+      const px = Math.trunc(p.x), py = Math.trunc(p.y);
+      if (p.k === 1) fillRect(px, py, 1, 1, p.col, a);
+      else if (p.k === 2) dot(p.x, p.y, 0.6 + p.t * 3, mixc(T.sub, bdBg(py), Math.trunc(a * 128)));
+      else if (p.k === 4) fillRect(px, py, 1, 1, C565(190, 215, 255), a * (220 / 255));
+      else if (p.k === 5) fillRect(px, py, 1 + Math.trunc(1.5 * Math.abs(Math.cos(p.t * 7 + p.vx))), 1, p.col);
+      else drawTxt('Z', px, py, mixc(T.sub, bdBg(py), Math.trunc(Math.min(1, a * 1.5) * 255)));
+    }
+
+    ctx.restore();
+  }
+
+  // ── UI 연결 ──────────────────────────────────────────────────────────────
+  let targetFps = 60;
+  let drawAccum = 0;
+
+  const sceneBtns = Array.from(document.querySelectorAll('#sceneButtons button'));
+  const fpsBtns = Array.from(document.querySelectorAll('#fpsButtons button'));
+  const btnDemo = document.getElementById('btnDemo');
+  const btnH24 = document.getElementById('btnH24');
+  const btnScale = document.getElementById('btnScale');
+  const statusText = document.getElementById('statusText');
+
+  function syncUiButtons() {
+    sceneBtns.forEach((b) => {
+      b.classList.toggle('active', b.dataset.scene === activeSceneKey);
+    });
+    fpsBtns.forEach((b) => {
+      b.classList.toggle('active', Number(b.dataset.fps) === targetFps);
+    });
+    if (btnDemo) {
+      btnDemo.textContent = `장면 이어 보기: ${bdDemo ? '켬' : '끔'}`;
+      btnDemo.classList.toggle('active', bdDemo);
+    }
+    if (btnH24) {
+      btnH24.textContent = `12·24시간: ${S.h24 ? '24시간' : '12시간'}`;
+      btnH24.classList.toggle('active', S.h24);
+    }
+    if (btnScale) {
+      btnScale.textContent = `빠르기: ${bdScale}배`;
+      btnScale.classList.toggle('active', bdScale === 3);
+    }
+  }
+
+  if (canvas) {
+    canvas.addEventListener('click', () => {
+      bdTap();
+      if (statusText) statusText.textContent = '인부를 톡 쳤습니다!';
+    });
+  }
+
+  sceneBtns.forEach((b) => {
+    b.addEventListener('click', () => {
+      const key = b.dataset.scene;
+      activeSceneKey = key;
+      bdDemo = false;
+      if (key === 'now') {
+        startRealTime();
+      } else {
+        const bi = Number(key);
+        const si = BTN_TO_SCENE[bi];
+        startSceneIndex(si);
+      }
+      drawAccum = 1;
+      syncUiButtons();
+    });
+  });
+
+  if (btnDemo) {
+    btnDemo.addEventListener('click', () => {
+      bdDemo = !bdDemo;
+      if (bdDemo) {
+        bdDemoT = 0;
+        bdDemoStep = 0;
+        bdDemoNext();
+        const curIdx = (bdDemoStep - 1 + BD_SCENES.length) % BD_SCENES.length;
+        const btnIdx = BTN_TO_SCENE.indexOf(curIdx);
+        activeSceneKey = btnIdx >= 0 ? String(btnIdx) : '0';
+      }
+      drawAccum = 1;
+      syncUiButtons();
+    });
+  }
+
+  if (btnH24) {
+    btnH24.addEventListener('click', () => {
+      S.h24 = !S.h24;
+      const cur = getCurrentTimeInfo().t;
+      bdDigits(cur.hour, cur.min, bdTgt);
+      drawAccum = 1;
+      syncUiButtons();
+    });
+  }
+
+  const btnColor = document.getElementById('btnColor');
+  if (btnColor) {
+    btnColor.addEventListener('click', () => {
+      themeIdx = (themeIdx + 1) % THEMES.length;
+      Object.assign(T, THEMES[themeIdx]);
+      btnColor.textContent = `막대 색: ${THEMES[themeIdx].name}`;
+      drawAccum = 1;
+    });
+  }
+
+  if (btnScale) {
+    btnScale.addEventListener('click', () => {
+      bdScale = bdScale === 1 ? 3 : 1;
+      syncUiButtons();
+    });
+  }
+
+  fpsBtns.forEach((b) => {
+    b.addEventListener('click', () => {
+      targetFps = Number(b.dataset.fps);
+      drawAccum = 1;
+      syncUiButtons();
+    });
+  });
+
+  const btnSound = document.getElementById('btnSound');
+  if (btnSound) btnSound.addEventListener('click', () => {
+    if (sndJust) return; // 방금 처음 풀린 클릭은 '켜기'
+    sndOn = !sndOn;
+    if (sndOn) sfx('hello');
+    syncSoundUi();
+  });
+  const btnVol = document.getElementById('btnVol');
+  if (btnVol) btnVol.addEventListener('click', () => {
+    sndVol = (sndVol + 1) % 3;
+    sfx('hello');
+    syncSoundUi();
+  });
+  syncSoundUi();
+
+  {
+    const $ = (id) => document.getElementById(id);
+    const menu = $('menu'), open = $('btnMenu'), hint = $('hint'), full = $('btnFull'), root = document.documentElement;
+    if (menu && root) {
+      const show = (v) => { menu.hidden = !v; open.setAttribute('aria-expanded', String(v)); };
+      open.addEventListener('click', () => show(menu.hidden));
+      $('btnClose').addEventListener('click', () => show(false));
+      canvas.addEventListener('click', () => show(false));
+      document.addEventListener('click', () => hint.classList.add('off'), { once: true });
+      // 전체 화면인 동안만 화면이 꺼지지 않게 한다 (안 되는 폰에서는 버튼을 숨김)
+      let lock = null;
+      const awake = async () => {
+        try {
+          if (document.fullscreenElement && !document.hidden) lock = await navigator.wakeLock.request('screen');
+          else if (lock) { const l = lock; lock = null; await l.release(); }
+        } catch (e) { /* 지원하지 않으면 폰 설정대로 */ }
+      };
+      if (!root.requestFullscreen) full.hidden = true;
+      full.addEventListener('click', () => {
+        const p = document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen();
+        if (p) p.catch(() => {});
+        show(false);
+      });
+      document.addEventListener('fullscreenchange', () => { full.textContent = document.fullscreenElement ? '전체 화면 끝내기' : '전체 화면'; awake(); });
+      document.addEventListener('visibilitychange', awake);
+    }
+  }
+  wxInit();
+  // 초기 실행 (기본값: 지금 시각)
+  startRealTime();
+  const initState = stepBuilder(0.016);
+  drawBuilder(initState);
+  syncUiButtons();
+
+  let lastFrame = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  function loop(now) {
+    const rdt = Math.max(0.001, (now - lastFrame) / 1000);
+    lastFrame = now;
+    const state = stepBuilder(rdt);
+    drawAccum += rdt;
+    const minInterval = targetFps >= 60 ? 0 : 1 / targetFps;
+    if (drawAccum >= minInterval) {
+      drawAccum = targetFps >= 60 ? 0 : drawAccum % minInterval;
+      drawBuilder(state);
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(loop);
+    }
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(loop);
+  }
+
+  // 테스트용 API (브라우저 동작에 영향 없음)
+  if (typeof globalThis !== 'undefined') {
+    globalThis.__BUILDER_API__ = {
+      wx: { fromCode: wxFromCode, load: wxLoad, now: wxNow, mode: () => bdWxMode },
+      onSfx: (f) => { sndCb = f; }, sfxNames: SFX_NAMES, renderSfx, getAudio: () => ({ on: sndOn, vol: sndVol, state: sndCtx ? sndCtx.state : 'none' }),
+      BD_SCENES,
+      bdSlots,
+      bdTgt,
+      bdNxt,
+      bdDigits,
+      bdSnap,
+      bdDiffN,
+      bdTimeTo,
+      startSceneIndex,
+      stepBuilder,
+      drawBuilder,
+      bdTap,
+      setH24: (v) => { S.h24 = !!v; },
+      setScale: (v) => { bdScale = v; },
+      setWxMode: (v) => { bdWxMode = v; },
+      getState: () => ({
+        h: bdHour, m: bdMin, working: bm.working, carry: bm.carry, run: bm.run,
+        wx: bdWeather(), slots: Array.from(bdSlots), tgt: Array.from(bdTgt),
+      }),
+      targetMaskSlots: (h, m) => {
+        const dg = new Int8Array(4);
+        bdDigits(h, m, dg);
+        const out = [];
+        for (let d = 0; d < 4; d++) {
+          const mask = bdMaskOf(dg[d]);
+          for (let s = 0; s < 7; s++) out.push((mask >> s) & 1);
+        }
+        return out;
+      },
+    };
+  }
+})();
+</script>
+</body>
+</html>
