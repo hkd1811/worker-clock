@@ -45,8 +45,7 @@
     <select id="selPlace" class="wide" aria-label="날씨 지역"></select>
     <button type="button" id="btnColor">막대 색: 노랑</button>
     <button type="button" id="btnH24">12·24시간: 24시간</button>
-    <button type="button" id="btnFull">전체 화면</button>
-    <button type="button" id="btnClose">닫기</button>
+    <button type="button" id="btnClose" class="wide">닫기</button>
   </div>
   <p class="src">원작: Sulphon by Ishaan (MIT 라이선스)<br>날씨: <a href="https://open-meteo.com/">Open-Meteo.com</a></p>
 </div>
@@ -2485,14 +2484,14 @@ SOFTWARE.
 
   {
     const $ = (id) => document.getElementById(id);
-    const menu = $('menu'), open = $('btnMenu'), hint = $('hint'), full = $('btnFull'), root = document.documentElement;
+    const menu = $('menu'), open = $('btnMenu'), hint = $('hint'), root = document.documentElement;
     if (menu && root) {
       const show = (v) => { menu.hidden = !v; open.setAttribute('aria-expanded', String(v)); };
       open.addEventListener('click', () => show(menu.hidden));
       $('btnClose').addEventListener('click', () => show(false));
       canvas.addEventListener('click', () => show(false));
       document.addEventListener('click', () => hint.classList.add('off'), { once: true });
-      // 전체 화면인 동안만 화면이 꺼지지 않게 한다 (안 되는 폰에서는 버튼을 숨김)
+      // 전체 화면인 동안만 화면이 꺼지지 않게 한다
       let lock = null;
       const awake = async () => {
         try {
@@ -2500,13 +2499,29 @@ SOFTWARE.
           else if (lock) { const l = lock; lock = null; await l.release(); }
         } catch (e) { /* 지원하지 않으면 폰 설정대로 */ }
       };
-      if (!root.requestFullscreen) full.hidden = true;
-      full.addEventListener('click', () => {
-        const p = document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen();
-        if (p) p.catch(() => {});
-        show(false);
+      // 폰을 눕히면 전체 화면, 세우면 원래대로 (컴퓨터는 제외)
+      const mq = (q) => typeof matchMedia === 'function' && matchMedia(q).matches;
+      let left = false; // 눕힌 채로 직접 빠져나갔으면 다시 돌릴 때까지 붙잡지 않는다
+      const isWide = () => {
+        const o = screen.orientation;
+        return o && o.type ? o.type.startsWith('landscape') : mq('(orientation: landscape)');
+      };
+      const fit = () => {
+        if (!root.requestFullscreen || !mq('(pointer: coarse)')) return;
+        try {
+          let p = null;
+          if (isWide()) { if (!document.fullscreenElement && !left) p = root.requestFullscreen({ navigationUI: 'hide' }); }
+          else { left = false; if (document.fullscreenElement) p = document.exitFullscreen(); }
+          if (p && p.catch) p.catch(() => {}); // 막히면 다음에 화면을 톡 칠 때 다시
+        } catch (e) { /* 지원하지 않으면 그대로 */ }
+      };
+      if (screen.orientation && screen.orientation.addEventListener) screen.orientation.addEventListener('change', fit);
+      else window.addEventListener('orientationchange', fit);
+      canvas.addEventListener('click', fit);
+      document.addEventListener('fullscreenchange', () => {
+        if (!document.fullscreenElement && isWide()) left = true;
+        awake();
       });
-      document.addEventListener('fullscreenchange', () => { full.textContent = document.fullscreenElement ? '전체 화면 끝내기' : '전체 화면'; awake(); });
       document.addEventListener('visibilitychange', awake);
     }
   }
