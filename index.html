@@ -1261,14 +1261,14 @@ SOFTWARE.
     const fr = bdFrame();
     return { x: fr.head.x, y: fr.head.y - 4.5 };
   }
-  function bdScare(b) {
+  function bdScare(b, calm) { // calm = 쉬다가 스스로 감: 짹 소리 없이, 더 있다가 돌아옴
     if (b.st === B_AWAY || b.st === B_FLEE) return;
-    sfx('chirp');
+    if (!calm) sfx('chirp');
     b.st = B_FLEE;
     b.face = b.x < 80 ? -1 : 1;
     b.tx = b.face > 0 ? 175 : -15;
     b.ty = frnd(-10, 8);
-    b.wait = frnd(10, 30);
+    b.wait = calm ? frnd(20, 50) : frnd(10, 30);
   }
   function bdCalm() {
     if (!baOn) return true;
@@ -1336,7 +1336,9 @@ SOFTWARE.
         continue;
       }
       if (b.st === B_PERCH) {
+        const rested = b.t > 8 && (b.t > 25 || frnd(0, 1) < dt * 0.12); // 8~25초 쉬었으면 스스로 날아감
         if (!bdPerchValid(b) || sleepy || wx) { bdScare(b); continue; }
+        if (rested) { bdScare(b, true); continue; }
         const pp = bdPerchPos(b);
         b.x = pp.x; b.y = pp.y;
         if (b.pk === PK_HAT) { if (bm.working || bm.air || bm.moving || !bdCalm()) bdScare(b); }
