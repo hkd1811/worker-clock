@@ -31,6 +31,13 @@
   #menu[hidden] { display: none; }
   .grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; }
   .wide { grid-column: 1 / -1; }
+  select:disabled { opacity: .45; }
+  @media (orientation: landscape) and (max-height: 540px) { /* 눕힌 폰: 세 칸으로 펴서 한눈에 */
+    #menu { width: min(780px, calc(100% - 130px)); }
+    .grid { grid-template-columns: repeat(3, minmax(0,1fr)); }
+    .wide { grid-column: auto; }
+    #btnClose { grid-column: span 3; }
+  }
   #wxText { margin: 0 0 10px; }
   .src { margin: 10px 0 0; font-size: 15px; color: #a9b7dc; text-align: center; }
   .src a { color: inherit; }
@@ -46,9 +53,11 @@
     <button type="button" id="btnVol">소리 크기: 보통</button>
     <select id="selPlace" class="wide" aria-label="날씨 지역"></select>
     <button type="button" id="btnColor">막대 색: 노랑</button>
-    <button type="button" id="btnH24">12·24시간: 24시간</button>
+    <button type="button" id="btnH24">표시: 24시간</button>
     <button type="button" id="btnSec">⏱️ 초 숫자: 켬</button>
-    <button type="button" id="btnPreview">19:59→20:00 보기</button>
+    <button type="button" id="btnPreview">▶ 19:59→20:00</button>
+    <select id="selSlpFrom" aria-label="일꾼 자는 시각"></select>
+    <select id="selSlpTo" aria-label="일꾼 일어나는 시각"></select>
     <button type="button" id="btnClose" class="wide">닫기</button>
   </div>
   <p class="src">원작: Sulphon by Ishaan (MIT 라이선스)<br>날씨: <a href="https://open-meteo.com/">Open-Meteo.com</a></p>
@@ -2018,6 +2027,16 @@ SOFTWARE.
   let bdDemo = false;
   let bdDemoStep = 0;
   let bdDemoT = 0;
+  // 일꾼 자는 시간: 기본 밤 11시 ~ 아침 7시, slpFrom = -1 이면 안 잠
+  let slpFrom = 23, slpTo = 7;
+  try {
+    const m = /^(-1|\d+),(\d+)$/.exec(localStorage.getItem('worker-sleep') || '');
+    if (m && +m[1] < 24 && +m[2] < 24) { slpFrom = +m[1]; slpTo = +m[2]; }
+  } catch (e) { /* 저장 없으면 기본 */ }
+  function isSleepHour(h) {
+    if (pvOn || slpFrom < 0 || slpFrom === slpTo) return false; // 미리보기 때는 안 잠
+    return slpFrom < slpTo ? h >= slpFrom && h < slpTo : h >= slpFrom || h < slpTo;
+  }
   let activeSceneKey = 'now';
   let pvOn = false, pvT = 0, pvFire = -1; // 19:59→20:00 미리보기
   // ── 진짜 날씨 (Open-Meteo, 열쇠·가입 없음). '지금 시각' 화면에만 쓰고, 장면 버튼은 예시 날씨 그대로 ──
@@ -2263,7 +2282,7 @@ SOFTWARE.
       if (m === 60) { m = 0; h = (h + 1) % 24; }
       bdDigits(h, m, bdNxt);
     }
-    const sleepy = t.hour >= 23 || t.hour < 7;
+    const sleepy = isSleepHour(t.hour);
     sndSleepy = sleepy;
     if (!bdSeenMs) {
       resetWorkerFresh(t);
@@ -2401,7 +2420,7 @@ SOFTWARE.
       btnDemo.classList.toggle('active', bdDemo);
     }
     if (btnH24) {
-      btnH24.textContent = `12·24시간: ${S.h24 ? '24시간' : '12시간'}`;
+      btnH24.textContent = `표시: ${S.h24 ? '24시간' : '12시간'}`;
       btnH24.classList.toggle('active', S.h24);
     }
     if (btnScale) {
@@ -2485,13 +2504,34 @@ SOFTWARE.
     });
   });
 
+  {
+    const a = document.getElementById('selSlpFrom'), b = document.getElementById('selSlpTo');
+    if (a && b && a.options) {
+      const nm = (h) => h + '시';
+      a.add(new Option('😴 안 자요', '-1'));
+      for (let h = 0; h < 24; h++) { a.add(new Option('😴 잠: ' + nm(h), String(h))); b.add(new Option('⏰ 기상: ' + nm(h), String(h))); }
+      const syncSlp = () => {
+        a.value = String(slpFrom); b.value = String(slpTo); b.disabled = slpFrom < 0;
+        for (const o of b.options) o.disabled = +o.value === slpFrom; // 자는 시각과 같은 기상 시각은 못 고름
+      };
+      const save = () => {
+        slpFrom = +a.value; slpTo = +b.value;
+        if (slpFrom === slpTo) slpTo = (slpTo + 1) % 24;
+        syncSlp();
+        try { localStorage.setItem('worker-sleep', slpFrom + ',' + slpTo); } catch (e) { /* 저장 못 해도 동작 */ }
+        if (!isSleepHour(getCurrentTimeInfo().t.hour) && baOn && ba.type === A_SLEEP) { bdClear(); bdPush(bdMk(A_STARTLE)); } // 자던 중이면 바로 깸
+      };
+      syncSlp();
+      a.addEventListener('change', save); b.addEventListener('change', save);
+    }
+  }
   const btnPreview = document.getElementById('btnPreview');
   const pvShow = (v) => {
     pvOn = v; pvT = 0; pvFire = -1;
     if (v) { bdTimeTo(19, 59, 55); bdWxMode = 1; } else startRealTime();
     drawAccum = 1;
     if (btnPreview) {
-      btnPreview.textContent = v ? '미리보기 그만' : '19:59→20:00 보기';
+      btnPreview.textContent = v ? '미리보기 그만' : '▶ 19:59→20:00';
       btnPreview.classList.toggle('active', v);
     }
   };
@@ -2626,6 +2666,7 @@ SOFTWARE.
       bdTap,
       setH24: (v) => { S.h24 = !!v; },
       setScale: (v) => { bdScale = v; },
+      setSleep: (a, b) => { slpFrom = a; slpTo = b; }, isSleepHour, asleep: () => !!(baOn && ba.type === A_SLEEP), sleepSet: () => [slpFrom, slpTo],
       setWxMode: (v) => { bdWxMode = v; },
       getState: () => ({
         h: bdHour, m: bdMin, working: bm.working, carry: bm.carry, run: bm.run,
