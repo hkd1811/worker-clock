@@ -47,8 +47,9 @@
     <select id="selPlace" class="wide" aria-label="날씨 지역"></select>
     <button type="button" id="btnColor">막대 색: 노랑</button>
     <button type="button" id="btnH24">12·24시간: 24시간</button>
-    <button type="button" id="btnSec">초 숫자: 켬</button>
-    <button type="button" id="btnOnTime">00초에 딱: 켬</button>
+    <button type="button" id="btnSec">⏱️ 초 숫자: 켬</button>
+    <button type="button" id="btnOnTime">🎯 00초에 딱: 켬</button>
+    <button type="button" id="btnPreview" class="wide">19:59→20:00 보기</button>
     <button type="button" id="btnClose" class="wide">닫기</button>
   </div>
   <p class="src">원작: Sulphon by Ishaan (MIT 라이선스)<br>날씨: <a href="https://open-meteo.com/">Open-Meteo.com</a></p>
@@ -2068,6 +2069,7 @@ SOFTWARE.
   let bdDemoStep = 0;
   let bdDemoT = 0;
   let activeSceneKey = 'now';
+  let pvOn = false, pvT = 0, pvFire = -1; // 19:59→20:00 미리보기
   // ── 진짜 날씨 (Open-Meteo, 열쇠·가입 없음). '지금 시각' 화면에만 쓰고, 장면 버튼은 예시 날씨 그대로 ──
   const WX_EVERY = 15 * 60e3, WX_RETRY = 60e3, WX_STALE = 2 * 3600e3;
   const wxNow = { mode: 1, temp: null, name: '', at: 0, stamp: '' };
@@ -2094,7 +2096,7 @@ SOFTWARE.
       : `${wxPlace.name} 지금: ${wxNow.name} ${wxNow.temp}° (${wxNow.stamp} 기준)`);
   }
   function wxApply() {
-    if (activeSceneKey === 'now' && !bdDemo) bdWxMode = wxNow.mode;
+    if (activeSceneKey === 'now' && !bdDemo && !pvOn) bdWxMode = wxNow.mode;
     drawAccum = 1;
   }
   async function wxLoad() {
@@ -2535,6 +2537,29 @@ SOFTWARE.
     });
   });
 
+  const btnPreview = document.getElementById('btnPreview');
+  const pvShow = (v) => {
+    pvOn = v; pvT = 0; pvFire = -1;
+    if (v) { bdTimeTo(19, 59, onTime ? 32 : 55); bdWxMode = 1; } else startRealTime();
+    drawAccum = 1;
+    if (btnPreview) {
+      btnPreview.textContent = v ? '미리보기 그만' : '19:59→20:00 보기';
+      btnPreview.classList.toggle('active', v);
+    }
+  };
+  const pvStep = (dt) => {
+    if (!pvOn) return;
+    pvT += dt;
+    if (bdRk.some((r) => r.on)) pvFire = pvT;
+    if (pvT > 90 || (pvFire >= 0 && pvT > pvFire + 3)) pvShow(false);
+  };
+  if (btnPreview) btnPreview.addEventListener('click', () => {
+    pvShow(!pvOn);
+    const m = document.getElementById('menu'), o = document.getElementById('btnMenu');
+    if (m) m.hidden = true;
+    if (o) o.setAttribute('aria-expanded', 'false');
+  });
+
   const btnSound = document.getElementById('btnSound');
   if (btnSound) btnSound.addEventListener('click', () => {
     if (sndJust) return; // 방금 처음 풀린 클릭은 '켜기'
@@ -2545,7 +2570,7 @@ SOFTWARE.
   const btnVol = document.getElementById('btnVol');
   const btnOnTime = document.getElementById('btnOnTime');
   if (btnOnTime) {
-    const showOnTime = () => { btnOnTime.textContent = '00초에 딱: ' + (onTime ? '켬' : '끔'); };
+    const showOnTime = () => { btnOnTime.textContent = '🎯 00초에 딱: ' + (onTime ? '켬' : '끔'); btnOnTime.classList.toggle('active', onTime); };
     showOnTime();
     btnOnTime.addEventListener('click', () => {
       onTime = !onTime; showOnTime();
@@ -2554,7 +2579,7 @@ SOFTWARE.
   }
   const btnSec = document.getElementById('btnSec');
   if (btnSec) {
-    const showSec = () => { btnSec.textContent = '초 숫자: ' + (secOn ? '켬' : '끔'); };
+    const showSec = () => { btnSec.textContent = '⏱️ 초 숫자: ' + (secOn ? '켬' : '끔'); btnSec.classList.toggle('active', secOn); };
     showSec();
     btnSec.addEventListener('click', () => {
       secOn = !secOn; showSec();
@@ -2630,6 +2655,7 @@ SOFTWARE.
     // 느린 기기: 한 장이 오래 걸려도 일꾼은 실제 시간만큼 움직이게 잘게 나눠 계산
     let rest = Math.min(rdt, 0.5), state;
     do { const part = Math.min(rest, 0.05); state = stepBuilder(part); rest -= part; } while (rest > 1e-4);
+    pvStep(Math.min(rdt, 0.5));
     drawAccum += rdt;
     const minInterval = targetFps >= 60 ? 0 : 1 / targetFps;
     if (drawAccum >= minInterval) {
