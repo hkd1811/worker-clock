@@ -32,11 +32,12 @@
   .grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; }
   .wide { grid-column: 1 / -1; }
   select:disabled { opacity: .45; }
+  @media (max-width: 390px) { button, select { padding: 8px 8px; } }
   @media (orientation: landscape) and (max-height: 540px) { /* 눕힌 폰: 세 칸으로 펴서 한눈에 */
     #menu { width: min(780px, calc(100% - 130px)); }
     .grid { grid-template-columns: repeat(3, minmax(0,1fr)); }
     .wide { grid-column: auto; }
-    #btnClose { grid-column: span 2; }
+    #btnClose { grid-column: auto; }
   }
   #wxText { margin: 0 0 10px; }
   .src { margin: 10px 0 0; font-size: 15px; color: #a9b7dc; text-align: center; }
@@ -58,6 +59,7 @@
     <button type="button" id="btnOnTime">🎯 00초에 딱: 켬</button>
     <select id="selSlpFrom" aria-label="일꾼 자는 시각"></select>
     <select id="selSlpTo" aria-label="일꾼 일어나는 시각"></select>
+    <button type="button" id="btnWorker" class="wide">일꾼: 있음</button>
     <button type="button" id="btnPreview" class="wide">▶ 19:59→20:00</button>
     <button type="button" id="btnClose" class="wide">닫기</button>
   </div>
@@ -126,13 +128,19 @@ SOFTWARE.
   const E_NONE = 0, E_CLOSED = 1, E_HAPPY = 2, E_WIDE = 3;
   const A_WALK = 1, A_REACH = 2, A_THROW = 3, A_FETCH = 4, A_WAIT = 5, A_WATCH = 6, A_WAVE = 7, A_YAY = 8,
         A_STRETCH = 9, A_LOOK = 10, A_LEAN = 11, A_POLISH = 12, A_SIT = 13, A_HOP = 14, A_SLEEP = 15,
-        A_GETUP = 16, A_STARTLE = 17, A_UMB = 18, A_KITE = 19, A_PLANE = 20, A_FIRE = 21;
+        A_GETUP = 16, A_STARTLE = 17, A_UMB = 18, A_KITE = 19, A_PLANE = 20, A_FIRE = 21, A_PULL = 22;
   const F_IDLE = 1, F_PRE = 2, F_TAP = 4;
   const B_AWAY = 0, B_FLY = 1, B_PERCH = 2, B_FLEE = 3;
   const PK_DIGIT = 0, PK_CRATE = 1, PK_HAT = 2;
 
   const DAYS_EN = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
   const MONTHS_EN = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+  const WDAYS_KO = ['일', '월', '화', '수', '목', '금', '토'];
+  const WX_NAMES = ['맑음', '이슬비', '비', '폭풍', '눈'];
+  const KO_FONT = 'system-ui, "Noto Sans KR", sans-serif';
+  const MOON_R = 4.2;
+  let moonX = -99;
+  let moonY = 0;
 
   // 원작 bdDemoNext 장면 배열 (그대로 유지)
   // 주의: scene_idx 0..8 -> wx: 1=clear, 2=drizzle, 3=rain, 4=storm, 5=snow
@@ -498,6 +506,7 @@ SOFTWARE.
 
   function sfx(name, info) {
     try {
+      if (!workerOn && name !== 'ui' && name !== 'hello') return;
       if (sndCb) sndCb(name, info || {});
       if (!sndOn || !sndCtx || sndCtx.state !== 'running') return;
       const now = sndCtx.currentTime;
@@ -583,10 +592,437 @@ SOFTWARE.
   }
   function bdInterrupt() {
     const ty = baOn ? ba.type : 0;
+    const wasPull = (ty === A_PULL) || (pullKind !== 0) || (pullActive !== 0);
+    const dropH = pullActive ? Math.max(0, BD_GY - 11 - pullHipY) : bm.h;
+    const dropX = pullActive ? pullHipX : bm.x;
+    if (wasPull) {
+      pullClearState();
+      bm.x = bdCl(dropX, 3, 130);
+      if (dropH > 0.5 || bm.air) {
+        bm.h = dropH;
+        bm.air = true;
+        bm.vy = 0;
+        bm.vx = 0;
+        bm.surf = 0;
+      } else {
+        bm.h = 0;
+        bm.air = false;
+        bm.vy = 0;
+      }
+    }
     bdClear();
     if (ty === A_KITE) bdKiteLose();
     if (ty === A_SIT) bdPush(bdMk(A_HOP));
     else if (ty === A_SLEEP) bdPush(bdMk(A_GETUP));
+  }
+
+  // ── 철봉 체조 (A_PULL) 상태·수학 도우미 (yeolil_core.h 이식) ──────────────
+  let pullKind = 0;        // 0=없음, 1=턱걸이(0), 2=꽈당(7), 3=배 돌기(6/8/9), 4=저글링
+  let pullLastKind = 0;
+  let pullReps = 3;
+  let pullRepDone = 0;
+  let pullBarD = -1;
+  let pullHatMode = 0;     // 0=보통, 1=벗겨져 날아감, 2=비뚤게 얹힘
+  let pullBack = 0;
+  let pullCountText = 0;
+  let pullActive = 0;
+  let pullHandGrip = 0;
+  let pullSmile = 0;
+  let pullBarDy = 0;
+  let pullBarAng = 0;
+  let pullHatX = 0, pullHatY = 0, pullHatAng = 0;
+  let pullCountT = 0, pullCountDur = 0;
+  let pullStarT = 0, pullStarEnd = 0;
+  let pullBreathT = 0;
+  let pullHardScale = 1;
+  let pullStyle = 0;
+  let pullHipX = 0, pullHipY = 0, pullTilt = 0;
+  const pullFeetX = [0, 0];
+  const pullFeetY = [0, 0];
+  let pullLegSide = 0;
+  let pullTorsoDy = 0;
+  let pullBarX = 0;
+  let pullWipeT = -1;
+  let pullShake = 0;
+  // 배 돌기 (pullKind == 3)
+  let pullSpinNum = 0;
+  let pullSpinOn = 0;
+  let pullSpinPuff = 0;
+  let pullSpinMark = 0;
+  let pullSpinTh = 0, pullSpinNod = 0, pullSpinTuck = 0, pullSpinKick = 0;
+  let pullSpinW = 0, pullSpinT = 0, pullSpinSag = 0, pullSpinCover = 0;
+  // 쌍점 저글링 (pullKind == 4)
+  let pullJugHide = 0;
+  let pullJugFx = 0;
+  let pullJugEyes = 0;
+  let pullJugD0x = 0, pullJugD0y = 0, pullJugD0a = 0;
+  let pullJugD1x = 0, pullJugD1y = 0, pullJugD1a = 0;
+  let pullJugT = 0;
+  let pullJugEyeOx = 0, pullJugEyeOy = 0;
+  let bdSecF = 0;
+
+  function isPullZeroSlot(d) {
+    if (d < 0 || d > 3) return false;
+    return bdSlots[d * 7 + 0] !== 0 && bdSlots[d * 7 + 3] !== 0 && bdSlots[d * 7 + 6] === 0;
+  }
+  function isPullSevenSlot(d) {
+    if (d < 0 || d > 3) return false;
+    return bdSlots[d * 7 + 0] !== 0 && bdSlots[d * 7 + 1] !== 0 && bdSlots[d * 7 + 2] !== 0 &&
+           bdSlots[d * 7 + 3] === 0 && bdSlots[d * 7 + 4] === 0 && bdSlots[d * 7 + 5] === 0 && bdSlots[d * 7 + 6] === 0;
+  }
+  function pullSpinDigitAt(d) {
+    if (d < 0 || d > 3) return 0;
+    if (!bdSlots[d * 7 + 6] || !bdSlots[d * 7 + 3]) return 0;
+    let m = 0;
+    for (let s = 0; s < 7; s++) if (bdSlots[d * 7 + s]) m |= (1 << s);
+    if (m === BD_MASK[6]) return 6;
+    if (m === BD_MASK[8]) return 8;
+    if (m === BD_MASK[9]) return 9;
+    return 0;
+  }
+  function pullClearState() {
+    pullKind = 0;
+    pullRepDone = 0;
+    pullBarD = -1;
+    pullHatMode = 0;
+    pullBack = 0;
+    pullCountText = 0;
+    pullActive = 0;
+    pullHandGrip = 0;
+    pullSmile = 0;
+    pullBarDy = 0;
+    pullBarAng = 0;
+    pullHatX = 0; pullHatY = 0; pullHatAng = 0;
+    pullCountT = 0; pullCountDur = 0;
+    pullStarT = 0; pullStarEnd = 0;
+    pullBreathT = 0;
+    pullTorsoDy = 0;
+    pullWipeT = -1;
+    pullShake = 0;
+    pullTilt = 0;
+    pullLegSide = 0;
+    pullSpinNum = 0;
+    pullSpinOn = 0;
+    pullSpinPuff = 0;
+    pullSpinMark = 0;
+    pullSpinTh = 0; pullSpinNod = 0; pullSpinTuck = 0; pullSpinKick = 0;
+    pullSpinW = 0; pullSpinT = 0; pullSpinSag = 0; pullSpinCover = 0;
+    pullJugHide = 0;
+    pullJugFx = 0;
+    pullJugEyes = 0;
+    pullJugD0x = 0; pullJugD0y = 0; pullJugD0a = 0;
+    pullJugD1x = 0; pullJugD1y = 0; pullJugD1a = 0;
+    pullJugT = 0;
+    pullJugEyeOx = 0; pullJugEyeOy = 0;
+  }
+  function scareBirdsOnDigit(d) {
+    for (let i = 0; i < bdBirds.length; i++) {
+      const b = bdBirds[i];
+      if (b.st !== B_AWAY && b.st !== B_FLEE && b.pk === PK_DIGIT && b.pd === d) bdScare(b, false);
+    }
+  }
+  function pullEase(t) { t = bdCl(t, 0, 1); return t * t * (3 - 2 * t); }
+  function spinSm(a, b, t) {
+    const q = bdCl((t - a) / (b - a), 0, 1);
+    return q * q * (3 - 2 * q);
+  }
+  function spinT(n) {
+    if (n === 6) return 4.85;
+    if (n === 9) return 3.85;
+    return 4.15;
+  }
+  function spinDur(n) {
+    return 1.2 + 0.42 + 0.5 + spinT(n) + 0.35 + 0.45 + 3.4;
+  }
+  function spinTurn(n, t) {
+    const K8T = [0, 0.5, 1.75, 2.55, 3.2, 4.15];
+    const K8V = [0, 0.1, 2 * PI, 4 * PI, 6 * PI, 8 * PI];
+    const K6T = [0, 0.5, 1.35, 1.75, 2.2, 2.6, 3.0, 3.35, 4.15, 4.85];
+    const K6V = [0, 0.1, PI, PI * 1.28, PI * 0.86, PI * 1.16, PI * 0.95, PI, PI, 2 * PI];
+    const K9T = [0, 0.5, 1.65, 2.25, 2.75, 3.2, 3.85];
+    const K9V = [0, 0.1, 2 * PI, 4 * PI, 6 * PI, 8 * PI, 10 * PI];
+    const kt = n === 6 ? K6T : (n === 9 ? K9T : K8T);
+    const kv = n === 6 ? K6V : (n === 9 ? K9V : K8V);
+    const len = kt.length;
+    if (t <= 0) return 0;
+    for (let i = 0; i < len - 1; i++) {
+      const a = kt[i], x = kv[i], b = kt[i + 1], y = kv[i + 1];
+      if (t < b) {
+        const q = (t - a) / (b - a);
+        if (n === 6 && i > 1) return x + (y - x) * (q * q * (3 - 2 * q));
+        if (i === 0) return y * q * q;
+        if (i === 1) return x + (y - x) * Math.pow(q, n === 6 ? 1.75 : 1.55);
+        if (i === len - 2) return x + (y - x) * (1 - (1 - q) * (1 - q));
+        const th = x + (y - x) * q;
+        return Math.abs(y - x) > 5 ? th + 0.16 * (Math.cos(x) - Math.cos(th)) : th;
+      }
+    }
+    return kv[len - 1];
+  }
+  function spinLead(n, t, T_) {
+    const th = spinTurn(n, t);
+    const end = 1 - spinSm(T_ - 0.35, T_, t);
+    const a = spinSm(0.05, 0.4, t);
+    const first = 1 - spinSm(0.5, 1.5, t);
+    const go = t > 0 ? Math.min(1, t / 0.5) : 0;
+    let nod = (a * (0.45 + 0.55 * first) + 0.25 * Math.max(0, Math.cos(th - 0.3)) * (t > 1.2 ? 1 : 0)) * end;
+    const lag = th - spinTurn(n, t - (0.30 * first + 0.05));
+    let tuck = 0.3 * go + Math.min(1.75, Math.max(0, lag));
+    if (n === 6 && t > 1.35 && t < 4.15) { nod = 0.25 + 0.35 * Math.sin(t * 7); tuck = 0.35; }
+    if (n === 6 && t >= 4.15) { nod = 0.9 * (1 - spinSm(4.35, 4.8, t)); tuck = 0.35 + 0.5 * (1 - spinSm(4.3, 4.8, t)); }
+    return { nod, tuck: Math.max(0.12, tuck * end + 0.12) };
+  }
+  function pullEaseOut(t) { t = bdCl(t, 0, 1); const u = 1 - t; return 1 - u * u * u; }
+  function pullEaseIn(t) { t = bdCl(t, 0, 1); return t * t; }
+  function pullSpring(dt, amp, freq = 14, decay = 4.5) {
+    if (dt <= 0) return 0;
+    return amp * Math.exp(-decay * dt) * Math.sin(freq * dt);
+  }
+  function pullLerp(a, b, t) { return a + (b - a) * t; }
+  function pullClampArmShY(shX, shY, hands, maxLen = 9.85) {
+    for (let i = 0; i < 2; i++) {
+      const dx = hands[i].x - shX, dy = hands[i].y - shY;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist > maxLen) {
+        const newDy = Math.sqrt(Math.max(0.01, maxLen * maxLen - dx * dx));
+        shY = hands[i].y + newDy;
+      }
+    }
+    return shY;
+  }
+  function pullClampHands(sh, hands, maxLen = 9.85) {
+    for (let i = 0; i < 2; i++) {
+      const dx = hands[i].x - sh.x, dy = hands[i].y - sh.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist > maxLen) {
+        const sc = maxLen / dist;
+        hands[i].x = sh.x + dx * sc;
+        hands[i].y = sh.y + dy * sc;
+      }
+    }
+  }
+  function pullClampFeet(hip, feet, maxLen = 12.35) {
+    for (let i = 0; i < 2; i++) {
+      const dx = feet[i].x - hip.x, dy = feet[i].y - hip.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      if (dist > maxLen) {
+        const sc = maxLen / dist;
+        feet[i].x = hip.x + dx * sc;
+        feet[i].y = hip.y + dy * sc;
+      }
+    }
+  }
+  function pullBar7AngleAt(t) {
+    const T_TILT = 0.96, T_REL = 1.80, THETA_MAX = (52 * PI) / 180;
+    if (t < T_TILT) return 0;
+    if (t < T_REL) {
+      const p = (t - T_TILT) / (T_REL - T_TILT);
+      return THETA_MAX * Math.pow(p, 2.1);
+    }
+    const dt = t - T_REL;
+    if (dt >= 1.15) return 0;
+    const env = 1 - bdCl((dt - 0.90) / 0.25, 0, 1);
+    return THETA_MAX * Math.exp(-5.4 * dt) * Math.cos(18 * dt) * env;
+  }
+  function pullRestBreathDy(dt) {
+    if (dt < 0) return 0;
+    const ph = 13 * dt - 1.35 * dt * dt;
+    const amp = 1.35 * Math.exp(-0.44 * dt);
+    return -amp * Math.sin(ph);
+  }
+
+  // 쌍점 저글링 (pullKind == 4) 도우미 (yeolil_core.h namespace jug 이식)
+  const jug = {
+    DUR: 12.80,
+    GROUND_Y: BD_GY,
+    CX: BD_COLX,
+    SIDE_X: BD_COLX + 7,
+    TOP_Y: BD_TOP + 13,
+    BOT_Y: BD_TOP + 32,
+    R_DOT: 2.3,
+    GRAV: 320,
+    LX: BD_COLX - 8.2,
+    RX: BD_COLX + 8.2,
+    HY_CATCH: 78.2,
+    HY_THROW: 75.0,
+    HY_SCOOP: 80.5,
+    T_WALK_IN: 0.90,
+    T_LOOK_L: 1.25,
+    T_LOOK_R: 1.60,
+    T_LOOK_UP: 1.85,
+    T_REACH_TOP: 2.15,
+    T_HOLD_TOP: 2.52,
+    T_REACH_BOT: 2.75,
+    T_HOLD_BOT: 3.05,
+    T_HAT_OFF: 4.78,
+    T_BONK_THROW: 6.32,
+    T_BONK: 7.20,
+    T_BOUNCE1: 7.56,
+    T_BOUNCE2: 7.82,
+    T_ROLL_END: 8.34,
+    T_HAT_ON: 7.56,
+    T_RUN_START: 7.80,
+    T_PICK_DOT: 8.56,
+    T_PICK_UP: 8.88,
+    T_RET_START: 8.88,
+    T_RET_END: 9.42,
+    T_PUT_BOT: 9.68,
+    T_PUT_TOP: 10.04,
+    CROOKED_X: BD_COLX + 3.4,
+    CROOKED_Y: (BD_TOP + 13) - 1.4,
+    T_LEAVE1: 10.30,
+    T_NOTICE: 10.72,
+    T_TURN_BACK: 10.92,
+    T_BACK_AT: 11.24,
+    T_FIX_TAP: 11.50,
+    T_FIX_DONE: 11.78,
+    T_WHISTLE: 11.86,
+    THROWS: [
+      { obj: 0, t0: 3.05, t1: 3.49, s0:  1, s1: -1, turns:  1.4 },
+      { obj: 1, t0: 3.27, t1: 3.71, s0: -1, s1:  1, turns: -1.4 },
+      { obj: 0, t0: 3.69, t1: 4.21, s0: -1, s1:  1, turns: -1.8 },
+      { obj: 1, t0: 3.91, t1: 4.45, s0:  1, s1: -1, turns:  1.8 },
+      { obj: 0, t0: 4.35, t1: 5.01, s0:  1, s1: -1, turns:  2.3 },
+      { obj: 1, t0: 4.55, t1: 5.21, s0: -1, s1:  1, turns: -2.3 },
+      { obj: 2, t0: 4.92, t1: 5.58, s0: -1, s1:  1, turns: -1.0 },
+      { obj: 0, t0: 5.12, t1: 5.78, s0: -1, s1:  1, turns: -2.5 },
+      { obj: 1, t0: 5.32, t1: 5.98, s0:  1, s1: -1, turns:  2.5 },
+      { obj: 2, t0: 5.58, t1: 6.24, s0:  1, s1: -1, turns:  1.0 },
+      { obj: 0, t0: 5.78, t1: 6.32, s0:  1, s1: -1, turns:  2.5 },
+      { obj: 1, t0: 5.98, t1: 6.54, s0: -1, s1:  1, turns: -2.5 },
+      { obj: 2, t0: 6.24, t1: 6.80, s0: -1, s1: -1, turns:  1.0 },
+    ],
+    parabola(t, t0, t1, p0, p1, g = 320) {
+      const dt = t1 - t0;
+      if (dt <= 1e-6) return { x: p1.x, y: p1.y };
+      const s = bdCl(t - t0, 0, dt);
+      const vx = (p1.x - p0.x) / dt;
+      const vy0 = (p1.y - p0.y - 0.5 * g * dt * dt) / dt;
+      return { x: p0.x + vx * s, y: p0.y + vy0 * s + 0.5 * g * s * s };
+    },
+    handCatchPos(side) { return { x: side < 0 ? jug.LX : jug.RX, y: jug.HY_CATCH }; },
+    handThrowPos(side) { return { x: side < 0 ? jug.LX + 2.0 : jug.RX - 2.0, y: jug.HY_THROW }; },
+    scoopPos(side, u) {
+      u = bdCl(u, 0, 1);
+      const pc = jug.handCatchPos(side);
+      const pt = jug.handThrowPos(side);
+      const x = pullLerp(pc.x, pt.x, u);
+      const y = pc.y + (jug.HY_SCOOP - pc.y) * Math.sin(u * PI * 0.72) - (pc.y - pt.y) * Math.pow(u, 2.2);
+      const y1 = pc.y + (jug.HY_SCOOP - pc.y) * Math.sin(PI * 0.72) - (pc.y - pt.y);
+      return { x, y: y + (pt.y - y1) * u };
+    },
+    handPosJuggle(side, t) {
+      const kt = [], kp = [];
+      const pushKf = (tk, pk) => {
+        if (kt.length >= 24) return;
+        let j = kt.length;
+        kt.push(tk); kp.push(pk);
+        while (j > 0 && kt[j - 1] > tk) {
+          kt[j] = kt[j - 1]; kp[j] = kp[j - 1]; j--;
+        }
+        kt[j] = tk; kp[j] = pk;
+      };
+      pushKf(3.00, jug.handCatchPos(side));
+      for (let i = 0; i < jug.THROWS.length; i++) {
+        const th = jug.THROWS[i];
+        if (th.s0 === side) pushKf(th.t0, jug.handThrowPos(side));
+        if (th.s1 === side) pushKf(th.t1, jug.handCatchPos(side));
+      }
+      if (side < 0) {
+        pushKf(jug.T_BONK_THROW, jug.handThrowPos(-1));
+        pushKf(6.66, jug.handCatchPos(-1));
+        pushKf(6.95, jug.handCatchPos(-1));
+      } else {
+        pushKf(6.46, jug.handCatchPos(1));
+        pushKf(6.95, jug.handCatchPos(1));
+      }
+      const mkt = [], mkp = [];
+      for (let i = 0; i < kt.length; i++) {
+        if (mkt.length > 0 && Math.abs(kt[i] - mkt[mkt.length - 1]) < 0.015) {
+          mkt[mkt.length - 1] = kt[i]; mkp[mkp.length - 1] = kp[i];
+        } else {
+          mkt.push(kt[i]); mkp.push(kp[i]);
+        }
+      }
+      if (!mkt.length) return jug.handCatchPos(side);
+      if (t <= mkt[0]) return { x: mkp[0].x, y: mkp[0].y };
+      if (t >= mkt[mkt.length - 1]) return { x: mkp[mkp.length - 1].x, y: mkp[mkp.length - 1].y };
+      for (let i = 0; i < mkt.length - 1; i++) {
+        if (t >= mkt[i] && t <= mkt[i + 1]) {
+          const u = (t - mkt[i]) / Math.max(1e-6, mkt[i + 1] - mkt[i]);
+          if (mkp[i].y > 76.5 && mkp[i + 1].y < 76.0) return jug.scoopPos(side, u);
+          const su = pullEase(u);
+          return { x: pullLerp(mkp[i].x, mkp[i + 1].x, su), y: pullLerp(mkp[i].y, mkp[i + 1].y, su) };
+        }
+      }
+      return jug.handCatchPos(side);
+    },
+    workerX(t) {
+      if (t < jug.T_REACH_BOT) return jug.SIDE_X;
+      if (t < jug.T_HOLD_BOT) return pullLerp(jug.SIDE_X, jug.CX, pullEase((t - jug.T_REACH_BOT) / (jug.T_HOLD_BOT - jug.T_REACH_BOT)));
+      if (t < jug.T_RUN_START) return jug.CX;
+      if (t < jug.T_PICK_DOT) return pullLerp(jug.CX, 95.5, pullEase((t - jug.T_RUN_START) / (jug.T_PICK_DOT - jug.T_RUN_START)));
+      if (t < jug.T_RET_START) return 95.5;
+      if (t < jug.T_RET_END) return pullLerp(95.5, jug.SIDE_X, pullEase((t - jug.T_RET_START) / (jug.T_RET_END - jug.T_RET_START)));
+      if (t < jug.T_LEAVE1) return jug.SIDE_X;
+      if (t < jug.T_NOTICE) return pullLerp(jug.SIDE_X, 84.0, pullEase((t - jug.T_LEAVE1) / (jug.T_NOTICE - jug.T_LEAVE1)));
+      if (t < jug.T_TURN_BACK) return 84.0;
+      if (t < jug.T_BACK_AT) return pullLerp(84.0, jug.SIDE_X, pullEase((t - jug.T_TURN_BACK) / (jug.T_BACK_AT - jug.T_TURN_BACK)));
+      if (t < jug.T_WHISTLE) return jug.SIDE_X;
+      return pullLerp(jug.SIDE_X, 102.0, pullEase((t - jug.T_WHISTLE) / (jug.DUR - jug.T_WHISTLE)));
+    },
+    frontWalk(x, t, speed, eyeMode, eox, eoy, tiltBias) {
+      const ph = t * 9.5 * speed;
+      const bob = Math.abs(Math.sin(ph)) * 0.75;
+      const hip = { x, y: jug.GROUND_Y - 11.2 - bob };
+      const tilt = tiltBias + Math.sin(ph) * 0.04;
+      const stride = 2.8 * Math.min(1.1, speed);
+      const lLift = Math.max(0, Math.sin(ph)) * 1.6;
+      const rLift = Math.max(0, -Math.sin(ph)) * 1.6;
+      const feet = [
+        { x: x - 2.6 - Math.sin(ph) * stride * 0.5, y: jug.GROUND_Y - 0.9 - lLift },
+        { x: x + 2.6 + Math.sin(ph) * stride * 0.5, y: jug.GROUND_Y - 0.9 - rLift },
+      ];
+      const sh = { x: hip.x + Math.sin(tilt) * 7.0, y: hip.y - Math.cos(tilt) * 7.0 };
+      const sw = 1.6 * Math.min(1.1, speed);
+      const hands = [
+        { x: sh.x - 4.8 + Math.sin(ph) * sw, y: sh.y + 6.4 - Math.abs(Math.sin(ph)) * 0.4 },
+        { x: sh.x + 4.8 - Math.sin(ph) * sw, y: sh.y + 6.4 - Math.abs(Math.sin(ph)) * 0.4 },
+      ];
+      pullClampHands(sh, hands, 9.82);
+      pullClampFeet(hip, feet, 12.30);
+      pullJugEyes = eyeMode;
+      pullJugEyeOx = eox;
+      pullJugEyeOy = eoy;
+      return { hip, tilt, hands, feet };
+    },
+  };
+  function pullSetPose(hipX, hipY, tilt, hands, feet, front, face, eyes, back, hdX, hdY, legSide, torsoDy = 0, grip = false, smile = false) {
+    pullActive = 1;
+    pullHipX = hipX; pullHipY = hipY; pullTilt = tilt;
+    pullLegSide = legSide;
+    pullTorsoDy = torsoDy;
+    pullBack = back ? 1 : 0;
+    pullHandGrip = grip ? 1 : 0;
+    pullSmile = smile ? 1 : 0;
+    for (let i = 0; i < 2; i++) {
+      bm.hand[i].x = hands[i].x; bm.hand[i].y = hands[i].y;
+      bp.hand[i].x = hands[i].x; bp.hand[i].y = hands[i].y;
+      bp.hs[i] = true;
+      pullFeetX[i] = feet[i].x;
+      pullFeetY[i] = feet[i].y;
+    }
+    bm.x = hipX;
+    bm.h = bdCl(BD_GY - 11 - hipY, -6, 48);
+    bm.front = front;
+    bm.face = face;
+    bm.eyes = eyes;
+    bm.hdx = hdX;
+    bm.hdy = hdY;
+    bp.front = front;
+    bp.eyes = eyes;
+    bp.hdx = hdX;
+    bp.hdy = hdY;
   }
 
   // ── 도우미 함수 ──────────────────────────────────────────────────────────
@@ -633,6 +1069,8 @@ SOFTWARE.
   // ── 00초에 딱 맞추기: 이번 일이 몇 초 걸릴지 미리 셈해서 일찍 시작하고, 마지막 막대는 들고 기다렸다가 00초에 끼움 ──
   let onTime = true;
   try { onTime = localStorage.getItem('worker-ontime') !== '0'; } catch (e) { /* 저장 없으면 켬 */ }
+  let workerOn = true; // 일꾼 있음/없음 (없음 = 그냥 디지털시계)
+  try { workerOn = localStorage.getItem('worker-on') !== '0'; } catch (e) { /* 저장 없으면 있음 */ }
   let bdGoal = 0;    // 맞출 시각(초), 0 = 없음
   let bdRem = 0;     // 그때까지 남은 초
   let bdPre = false; // 곧 시작: 자리로 가서 기다리기
@@ -1114,6 +1552,987 @@ SOFTWARE.
         }
         return a.t > 3.6;
       }
+      case A_PULL: {
+        const BAR_Y = BD_TOP + 2.5;
+        const GRIP = 5.0;
+        const GY = BD_GY;
+        const GROUND_Y = BD_GY;
+        const d = a.d <= 3 ? a.d : 1;
+        const barX = BD_DX[d] + BD_DW * 0.5;
+        const pivotX = BD_DX[d] + BD_DW - 2.5;
+        const t = a.t;
+
+        if (a.ph === 0) {
+          let kind = a.s;
+          let spinNum = 0;
+          if (kind === 0) {
+            if (isPullZeroSlot(d)) kind = 1;
+            else if (isPullSevenSlot(d)) kind = 2;
+            else if ((spinNum = pullSpinDigitAt(d)) !== 0) kind = 3;
+            else { pullClearState(); return true; }
+          } else if (kind === 3) {
+            spinNum = pullSpinDigitAt(d);
+            if (spinNum === 0) { pullClearState(); return true; }
+          }
+          pullClearState();
+          pullKind = kind;
+          pullLastKind = kind;
+          pullBarD = kind === 4 ? -1 : d;
+          pullBarX = kind === 4 ? jug.CX : barX;
+          pullSpinNum = spinNum;
+          pullReps = 2 + random(3);
+          pullHardScale = frnd(0.92, 1.12);
+          pullStyle = frnd(0.0, 1.0);
+          if (kind !== 4) scareBirdsOnDigit(d);
+          if (bdKite.on) bdKiteLose();
+          a.ph = 1;
+        }
+
+        if (pullKind !== 4) scareBirdsOnDigit(d);
+
+        if (pullCountText > 0) {
+          pullCountT += dt;
+          if (pullCountT >= pullCountDur) pullCountText = 0;
+        }
+        if (pullStarEnd > 0) {
+          pullStarT += dt;
+          if (pullStarT >= pullStarEnd) pullStarEnd = 0;
+        }
+
+        // === 갈래 4: 쌍점 저글링 ===
+        if (pullKind === 4) {
+          pullJugT = t;
+          if (t >= jug.DUR) {
+            pullClearState();
+            bm.x = bdCl(jug.workerX(jug.DUR), 3, 130);
+            bm.h = 0; bm.air = false; bm.vy = 0;
+            return true;
+          }
+          const x = jug.workerX(t);
+          let hip = { x, y: jug.GROUND_Y - 11.2 };
+          let sh = { x, y: hip.y - 7.0 };
+          let hands = [{ x: x - 4.8, y: sh.y + 6.4 }, { x: x + 4.8, y: sh.y + 6.4 }];
+          let feet = [{ x: x - 2.6, y: jug.GROUND_Y - 0.9 }, { x: x + 2.6, y: jug.GROUND_Y - 0.9 }];
+          let tilt = 0, hdx = 0, hdy = 0;
+          let hatOff = false;
+          let eyes = 0, eox = 0, eoy = 0;
+
+          if (t < jug.T_LOOK_UP) {
+            if (t < jug.T_WALK_IN) {
+              eox = -0.4; hdx = -0.2; eoy = -0.2;
+            } else if (t < jug.T_LOOK_L) {
+              const p = pullEase((t - jug.T_WALK_IN) / (jug.T_LOOK_L - jug.T_WALK_IN));
+              eox = pullLerp(0.8, -1.3, p); hdx = pullLerp(0.0, -0.7, p); eoy = -0.3; hdy = -0.3;
+            } else if (t < jug.T_LOOK_R) {
+              const p = pullEase((t - jug.T_LOOK_L) / (jug.T_LOOK_R - jug.T_LOOK_L));
+              eox = pullLerp(-1.3, 1.3, p); hdx = pullLerp(-0.7, 0.7, p); eoy = -0.3; hdy = -0.3;
+            } else {
+              const p = pullEase((t - jug.T_LOOK_R) / (jug.T_LOOK_UP - jug.T_LOOK_R));
+              eox = pullLerp(1.3, 0.0, p); hdx = pullLerp(0.7, 0.0, p); eoy = -0.3; hdy = -0.3;
+            }
+            eyes = t > 1.72 ? 1 : 0;
+          } else if (t < jug.T_HOLD_TOP) {
+            let jump = 0;
+            if (t < jug.T_REACH_TOP) {
+              const p = pullEase((t - jug.T_LOOK_UP) / (jug.T_REACH_TOP - jug.T_LOOK_UP));
+              jump = Math.sin(p * PI * 0.5) * 7.0;
+              const hipY = jug.GROUND_Y - 11.2 - jump;
+              const footY = jug.GROUND_Y - 0.9 - Math.max(0, jump - 1.2);
+              hip = { x, y: hipY }; sh = { x, y: hipY - 7.0 };
+              hands[0] = { x: pullLerp(x - 4.8, jug.CX, p), y: pullLerp((jug.GROUND_Y - 18.2) + 6.4, jug.TOP_Y, p) };
+              hands[1] = { x: pullLerp(x + 4.8, x + 5.2, p), y: pullLerp((jug.GROUND_Y - 18.2) + 6.4, 78.5, p) };
+              feet[0] = { x: x - 2.6, y: footY }; feet[1] = { x: x + 2.6, y: footY };
+            } else {
+              const p = pullEase((t - jug.T_REACH_TOP) / (jug.T_HOLD_TOP - jug.T_REACH_TOP));
+              jump = Math.cos(p * PI * 0.5) * 7.0;
+              const hipY = jug.GROUND_Y - 11.2 - jump;
+              const footY = jug.GROUND_Y - 0.9 - Math.max(0, jump - 1.2);
+              hip = { x, y: hipY }; sh = { x, y: hipY - 7.0 };
+              hands[0] = { x: pullLerp(jug.CX, x - 5.2, p), y: pullLerp(jug.TOP_Y, jug.HY_CATCH, p) };
+              hands[1] = { x: pullLerp(x + 5.2, x + 5.6, p), y: pullLerp(78.5, jug.HY_CATCH, p) };
+              feet[0] = { x: x - 2.6, y: footY }; feet[1] = { x: x + 2.6, y: footY };
+            }
+            pullClampHands(sh, hands, 9.82);
+            pullClampFeet(hip, feet, 12.30);
+            eox = 0; eoy = -0.8; hdy = -0.7;
+          } else if (t < jug.T_HOLD_BOT) {
+            if (t < jug.T_REACH_BOT) {
+              const p = pullEase((t - jug.T_HOLD_TOP) / (jug.T_REACH_BOT - jug.T_HOLD_TOP));
+              hands[0] = { x: pullLerp(x - 5.2, jug.CX, p), y: pullLerp(jug.HY_CATCH, jug.BOT_Y, p) };
+              hands[1] = { x: x + 5.6, y: jug.HY_CATCH };
+            } else {
+              const p = pullEase((t - jug.T_REACH_BOT) / (jug.T_HOLD_BOT - jug.T_REACH_BOT));
+              hands[0] = { x: pullLerp(jug.CX, jug.LX, p), y: pullLerp(jug.BOT_Y, jug.HY_CATCH, p) };
+              hands[1] = { x: pullLerp(x + 5.6, jug.RX, p), y: jug.HY_CATCH };
+            }
+            pullClampHands(sh, hands, 9.82);
+            eyes = 1; eoy = 0.2; hdy = -0.2;
+          } else if (t < 6.95) {
+            hands[0] = jug.handPosJuggle(-1, t);
+            hands[1] = jug.handPosJuggle(1, t);
+            hatOff = t >= jug.T_HAT_OFF;
+            if (t >= 4.56 && t <= 4.92) {
+              if (t < jug.T_HAT_OFF) {
+                const p = pullEase((t - 4.56) / (jug.T_HAT_OFF - 4.56));
+                hands[0] = { x: pullLerp(hands[0].x, jug.CX - 1.8, p), y: pullLerp(hands[0].y, 66.8, p) };
+              } else {
+                const p = pullEase((t - jug.T_HAT_OFF) / (4.92 - jug.T_HAT_OFF));
+                const ht = jug.handThrowPos(-1);
+                hands[0] = { x: pullLerp(jug.CX - 1.8, ht.x, p), y: pullLerp(66.8, ht.y, p) };
+              }
+            }
+            const dtt = t - jug.T_HOLD_BOT;
+            const bob = Math.abs(Math.sin(dtt * 5.2)) * 0.65;
+            hip = { x, y: jug.GROUND_Y - 11.2 + bob };
+            sh = { x, y: hip.y - 7.0 };
+            const lookY = t < 4.3 ? -0.5 : (t < jug.T_BONK_THROW ? -1.1 : -1.5);
+            tilt = Math.sin(dtt * 5.2) * 0.045;
+            eyes = t < jug.T_BONK_THROW + 0.15 ? 1 : 0;
+            eox = Math.sin(dtt * 6.0) * 0.4; eoy = lookY;
+            hdx = Math.sin(dtt * 5.2) * 0.4; hdy = lookY * 0.6;
+            pullClampHands(sh, hands, 9.82);
+            pullClampFeet(hip, feet, 12.30);
+          } else if (t < jug.T_RUN_START) {
+            if (t < jug.T_BONK) {
+              hands[0] = jug.handCatchPos(-1);
+              hands[1] = jug.handCatchPos(1);
+              pullClampHands(sh, hands, 9.82);
+              hatOff = true; eyes = 0; eoy = -1.6; hdy = -1.2;
+            } else {
+              if (t - dt < jug.T_BONK) sfx('land');
+              const dtt = t - jug.T_BONK;
+              const squish = 2.6 * Math.sin(Math.min(1, dtt / 0.32) * PI);
+              hip = { x, y: jug.GROUND_Y - 11.2 + squish };
+              sh = { x, y: hip.y - 7.0 };
+              hands[1] = jug.handCatchPos(1);
+              if (t < jug.T_HAT_ON) {
+                const p = pullEase(bdCl((t - (jug.T_BONK + 0.08)) / (jug.T_HAT_ON - (jug.T_BONK + 0.08)), 0, 1));
+                hands[0] = { x: pullLerp(jug.LX, jug.CX - 1.5, p), y: pullLerp(jug.HY_CATCH, sh.y - 7.0, p) };
+                hatOff = true; eyes = 2;
+              } else {
+                const p = pullEase(bdCl((t - jug.T_HAT_ON) / (jug.T_RUN_START - jug.T_HAT_ON), 0, 1));
+                hands[0] = { x: pullLerp(jug.CX - 1.5, x - 4.8, p), y: pullLerp(sh.y - 7.0, sh.y + 6.4, p) };
+                hatOff = false; eyes = 0;
+              }
+              tilt = dtt < 0.3 ? 0.05 : 0;
+              eoy = 0.3; hdy = dtt < 0.3 ? 0.8 : 0;
+              pullClampHands(sh, hands, 9.82);
+              pullClampFeet(hip, feet, 12.30);
+            }
+          } else if (t < jug.T_PICK_DOT) {
+            if (t - dt < jug.T_RUN_START) bdDust(x, jug.GROUND_Y - 0.5, 4);
+            const fw = jug.frontWalk(x, t, 1.9, 0, 1.3, 0.6, 0.08);
+            hip = fw.hip; tilt = fw.tilt; hands = fw.hands; feet = fw.feet;
+            sh = { x: hip.x + Math.sin(tilt) * 7.0, y: hip.y - Math.cos(tilt) * 7.0 };
+            const rh = [hands[0], { x: hip.x + 5.8, y: hip.y - 1.2 }];
+            pullClampHands(sh, rh, 9.82);
+            hands[1] = rh[1];
+            eyes = 0; eox = 1.3; eoy = 0.6;
+          } else if (t < jug.T_PICK_UP) {
+            const p = (t - jug.T_PICK_DOT) / (jug.T_PICK_UP - jug.T_PICK_DOT);
+            const s = Math.sin(p * PI);
+            const bend = s * 3.2;
+            hip = { x, y: jug.GROUND_Y - 11.2 + bend };
+            sh = { x, y: hip.y - 7.0 };
+            hands[0] = { x: pullLerp(x - 4.8, 100.5, s), y: pullLerp(sh.y + 6.4, jug.GROUND_Y - jug.R_DOT, s) };
+            hands[1] = { x: x + 5.6, y: hip.y - 1.2 };
+            tilt = 0.10 * s;
+            pullClampHands(sh, hands, 9.82);
+            pullClampFeet(hip, feet, 12.30);
+            eyes = 0; eox = 1.0; eoy = 1.0; hdx = 0.4; hdy = 0.8;
+          } else if (t < jug.T_RET_END) {
+            const fw = jug.frontWalk(x, t, 1.8, 0, -1.2, -0.3, -0.06);
+            hip = fw.hip; tilt = fw.tilt; hands = fw.hands; feet = fw.feet;
+            const q = pullEase(bdCl((t - jug.T_RET_START) / 0.28, 0, 1));
+            const hipY = pullLerp(jug.GROUND_Y - 11.2, hip.y, q);
+            tilt = pullLerp(0, tilt, q);
+            hip = { x, y: hipY };
+            sh = { x: x + Math.sin(tilt) * 7.0, y: hipY - Math.cos(tilt) * 7.0 };
+            hands[0] = { x: pullLerp(x - 4.8, x - 5.8, q), y: pullLerp(sh.y + 6.4, hipY - 1.0, q) };
+            hands[1] = { x: pullLerp(x + 5.6, x + 5.8, q), y: pullLerp(hipY - 1.2, hipY - 1.0, q) };
+            pullClampHands(sh, hands, 9.82);
+            pullClampFeet(hip, feet, 12.30);
+            eyes = 0; eox = -1.2; eoy = -0.3;
+          } else if (t < jug.T_PUT_BOT) {
+            const p = pullEase((t - jug.T_RET_END) / (jug.T_PUT_BOT - jug.T_RET_END));
+            hands[0] = { x: x - 5.8, y: hip.y - 1.0 };
+            hands[1] = { x: pullLerp(x + 5.8, jug.CX, p), y: pullLerp(hip.y - 1.0, jug.BOT_Y, p) };
+            pullClampHands(sh, hands, 9.82);
+            eyes = 0; eoy = -0.2; hdy = -0.2;
+          } else if (t < jug.T_PUT_TOP) {
+            const p = pullEase((t - jug.T_PUT_BOT) / (jug.T_PUT_TOP - jug.T_PUT_BOT));
+            const jump = Math.sin(p * PI * 0.5) * 6.5;
+            const hipY = jug.GROUND_Y - 11.2 - jump;
+            const footY = jug.GROUND_Y - 0.9 - Math.max(0, jump - 1.2);
+            hip = { x, y: hipY }; sh = { x, y: hipY - 7.0 };
+            hands[0] = { x: pullLerp(x - 5.8, jug.CROOKED_X, p), y: pullLerp(jug.GROUND_Y - 12.2, jug.CROOKED_Y, p) };
+            hands[1] = { x: pullLerp(jug.CX, x + 5.2, p), y: pullLerp(jug.BOT_Y, sh.y + 5.6, p) };
+            feet[0] = { x: x - 2.6, y: footY }; feet[1] = { x: x + 2.6, y: footY };
+            pullClampHands(sh, hands, 9.82);
+            pullClampFeet(hip, feet, 12.30);
+            eyes = 0; eoy = -0.9; hdy = -0.7;
+          } else if (t < jug.T_LEAVE1) {
+            const p = pullEase((t - jug.T_PUT_TOP) / (jug.T_LEAVE1 - jug.T_PUT_TOP));
+            const jump = Math.cos(p * PI * 0.5) * 6.5;
+            const hipY = jug.GROUND_Y - 11.2 - jump;
+            const footY = jug.GROUND_Y - 0.9 - Math.max(0, jump - 1.2);
+            hip = { x, y: hipY }; sh = { x, y: hipY - 7.0 };
+            hands[0] = { x: pullLerp(jug.CROOKED_X, x - 4.8, p), y: pullLerp(jug.CROOKED_Y, sh.y + 6.4, p) };
+            hands[1] = { x: pullLerp(x + 5.2, x + 4.8, p), y: pullLerp(sh.y + 5.6, sh.y + 6.4, p) };
+            feet[0] = { x: x - 2.6, y: footY }; feet[1] = { x: x + 2.6, y: footY };
+            pullClampHands(sh, hands, 9.82);
+            pullClampFeet(hip, feet, 12.30);
+            eyes = 1;
+          } else if (t < jug.T_NOTICE) {
+            const fw = jug.frontWalk(x, t, 1.0, 1, 0.9, 0, 0);
+            hip = fw.hip; tilt = fw.tilt; hands = fw.hands; feet = fw.feet;
+            eyes = 1; eox = 0.9;
+          } else if (t < jug.T_TURN_BACK) {
+            eyes = 0; eox = -1.5; eoy = -1.0; hdx = -0.8; hdy = -0.4;
+          } else if (t < jug.T_BACK_AT) {
+            const fw = jug.frontWalk(x, t, 1.25, 0, -1.2, -0.5, 0);
+            hip = fw.hip; tilt = fw.tilt; hands = fw.hands; feet = fw.feet;
+            eyes = 0; eox = -1.2; eoy = -0.5;
+          } else if (t < jug.T_FIX_DONE) {
+            if (t < jug.T_FIX_TAP) {
+              const p = pullEase((t - jug.T_BACK_AT) / (jug.T_FIX_TAP - jug.T_BACK_AT));
+              const jump = Math.sin(p * PI * 0.5) * 6.5;
+              const hipY = jug.GROUND_Y - 11.2 - jump;
+              const footY = jug.GROUND_Y - 0.9 - Math.max(0, jump - 1.2);
+              hip = { x, y: hipY }; sh = { x, y: hipY - 7.0 };
+              hands[0] = { x: pullLerp(x - 4.8, jug.CROOKED_X + 1.8, p), y: pullLerp(jug.GROUND_Y - 18.2 + 6.4, jug.CROOKED_Y, p) };
+              hands[1] = { x: x + 4.8, y: sh.y + 6.2 };
+              feet[0] = { x: x - 2.6, y: footY }; feet[1] = { x: x + 2.6, y: footY };
+            } else {
+              if (t - dt < jug.T_FIX_TAP) sfx('place');
+              const p = pullEase((t - jug.T_FIX_TAP) / (jug.T_FIX_DONE - jug.T_FIX_TAP));
+              const jump = Math.cos(p * PI * 0.5) * 6.5;
+              const hipY = jug.GROUND_Y - 11.2 - jump;
+              const footY = jug.GROUND_Y - 0.9 - Math.max(0, jump - 1.2);
+              hip = { x, y: hipY }; sh = { x, y: hipY - 7.0 };
+              hands[0] = { x: pullLerp(jug.CROOKED_X + 1.8, x - 4.8, p), y: pullLerp(jug.CROOKED_Y, sh.y + 6.4, p) };
+              hands[1] = { x: x + 4.8, y: sh.y + 6.2 };
+              feet[0] = { x: x - 2.6, y: footY }; feet[1] = { x: x + 2.6, y: footY };
+            }
+            pullClampHands(sh, hands, 9.82);
+            pullClampFeet(hip, feet, 12.30);
+            eyes = 0; eoy = -0.8; hdy = -0.6;
+          } else if (t < jug.T_WHISTLE) {
+            eyes = 3; eox = 0.8; hdx = 0.3;
+          } else {
+            if (t - dt < jug.T_WHISTLE) sfx('done');
+            const fw = jug.frontWalk(x, t, 1.12, 3, 1.0, -0.3, 0);
+            hip = fw.hip; tilt = fw.tilt; hands = fw.hands; feet = fw.feet;
+            eyes = 3; eox = 1.0; eoy = -0.3; hdx = 0.4; hdy = -0.3;
+          }
+
+          // 안전모 위치
+          if (!hatOff) {
+            pullHatMode = 0;
+          } else {
+            pullHatMode = 1;
+            let found = false;
+            for (let i = 0; i < jug.THROWS.length; i++) {
+              const th = jug.THROWS[i];
+              if (th.obj === 2 && t >= th.t0 && t <= th.t1) {
+                const hp = jug.parabola(t, th.t0, th.t1, jug.handThrowPos(th.s0), jug.handCatchPos(th.s1));
+                pullHatX = hp.x; pullHatY = hp.y;
+                pullHatAng = th.turns * 2 * PI * ((t - th.t0) / (th.t1 - th.t0));
+                found = true; break;
+              }
+            }
+            if (!found) {
+              pullHatX = hands[0].x;
+              pullHatY = hands[0].y - 0.8;
+              pullHatAng = t < 4.92 ? 0.25 : (t >= 6.80 && t < jug.T_HAT_ON ? -0.25 : 0.1);
+            }
+          }
+
+          // 위 점(dot0)
+          let d0 = { x: jug.CX, y: jug.TOP_Y }, d0a = 0;
+          if (t < jug.T_REACH_TOP) {
+            d0 = { x: jug.CX, y: jug.TOP_Y };
+          } else if (t < jug.T_HOLD_TOP) {
+            d0 = { x: hands[0].x, y: hands[0].y };
+          } else if (t < jug.T_REACH_BOT) {
+            const u = pullEase((t - jug.T_HOLD_TOP) / (jug.T_REACH_BOT - jug.T_HOLD_TOP));
+            d0 = { x: pullLerp(hands[0].x, hands[1].x, u), y: pullLerp(hands[0].y, hands[1].y, u) };
+          } else if (t < jug.T_BONK_THROW) {
+            let found = false;
+            for (let i = 0; i < jug.THROWS.length; i++) {
+              const th = jug.THROWS[i];
+              if (th.obj === 0 && t >= th.t0 && t <= th.t1) {
+                d0 = jug.parabola(t, th.t0, th.t1, jug.handThrowPos(th.s0), jug.handCatchPos(th.s1));
+                d0a = th.turns * 2 * PI * ((t - th.t0) / (th.t1 - th.t0));
+                found = true; break;
+              }
+            }
+            if (!found) {
+              if (t < 3.05) d0 = { x: hands[1].x, y: hands[1].y };
+              else {
+                let held = -1, lastT1 = -1;
+                for (let i = 0; i < jug.THROWS.length; i++) {
+                  const th = jug.THROWS[i];
+                  if (th.obj === 0 && th.t1 <= t && th.t1 > lastT1) { lastT1 = th.t1; held = th.s1; }
+                }
+                d0 = held > 0 ? { x: hands[1].x, y: hands[1].y } : { x: hands[0].x, y: hands[0].y };
+              }
+            }
+          } else if (t < jug.T_BONK) {
+            const headTop = { x: jug.CX, y: jug.GROUND_Y - 11.2 - 12.0 - 3.6 };
+            d0 = jug.parabola(t, jug.T_BONK_THROW, jug.T_BONK, jug.handThrowPos(-1), headTop);
+            d0a = 4.2 * 2 * PI * ((t - jug.T_BONK_THROW) / (jug.T_BONK - jug.T_BONK_THROW));
+          } else {
+            const headTop = { x: jug.CX, y: jug.GROUND_Y - 11.2 - 12.0 - 3.6 };
+            const b1 = { x: 79.0, y: jug.GROUND_Y - jug.R_DOT };
+            const b2 = { x: 88.5, y: jug.GROUND_Y - jug.R_DOT };
+            const rollEnd = { x: 100.5, y: jug.GROUND_Y - jug.R_DOT };
+            if (t < jug.T_BOUNCE1) {
+              d0 = jug.parabola(t, jug.T_BONK, jug.T_BOUNCE1, headTop, b1, jug.GRAV * 1.15);
+              d0a = 1.8 * 2 * PI * ((t - jug.T_BONK) / (jug.T_BOUNCE1 - jug.T_BONK));
+            } else if (t < jug.T_BOUNCE2) {
+              d0 = jug.parabola(t, jug.T_BOUNCE1, jug.T_BOUNCE2, b1, b2, jug.GRAV * 1.15);
+              d0a = 1.8 * 2 * PI + 1.1 * 2 * PI * ((t - jug.T_BOUNCE1) / (jug.T_BOUNCE2 - jug.T_BOUNCE1));
+            } else if (t < jug.T_ROLL_END) {
+              const u = pullEase((t - jug.T_BOUNCE2) / (jug.T_ROLL_END - jug.T_BOUNCE2));
+              const px = pullLerp(b2.x, rollEnd.x, u);
+              d0 = { x: px, y: jug.GROUND_Y - jug.R_DOT };
+              d0a = (px - b2.x) / jug.R_DOT;
+            } else if (t < jug.T_PICK_DOT + 0.16) {
+              d0 = rollEnd;
+              d0a = (rollEnd.x - b2.x) / jug.R_DOT;
+            } else if (t < jug.T_PUT_TOP) {
+              d0 = { x: hands[0].x, y: hands[0].y };
+            } else if (t < jug.T_FIX_TAP) {
+              d0 = { x: jug.CROOKED_X, y: jug.CROOKED_Y };
+              d0a = 0.45;
+            } else if (t < jug.T_FIX_TAP + 0.10) {
+              const u = pullEase((t - jug.T_FIX_TAP) / 0.10);
+              d0 = { x: pullLerp(jug.CROOKED_X, jug.CX, u), y: pullLerp(jug.CROOKED_Y, jug.TOP_Y, u) };
+              d0a = pullLerp(0.45, 0, u);
+            } else {
+              d0 = { x: jug.CX, y: jug.TOP_Y };
+            }
+          }
+
+          // 아래 점(dot1)
+          let d1 = { x: jug.CX, y: jug.BOT_Y }, d1a = 0;
+          if (t < jug.T_REACH_BOT) {
+            d1 = { x: jug.CX, y: jug.BOT_Y };
+          } else if (t < jug.T_HOLD_BOT) {
+            d1 = { x: hands[0].x, y: hands[0].y };
+          } else if (t < 6.54) {
+            let found = false;
+            for (let i = 0; i < jug.THROWS.length; i++) {
+              const th = jug.THROWS[i];
+              if (th.obj === 1 && t >= th.t0 && t <= th.t1) {
+                d1 = jug.parabola(t, th.t0, th.t1, jug.handThrowPos(th.s0), jug.handCatchPos(th.s1));
+                d1a = th.turns * 2 * PI * ((t - th.t0) / (th.t1 - th.t0));
+                found = true; break;
+              }
+            }
+            if (!found) {
+              if (t < 3.27) d1 = { x: hands[0].x, y: hands[0].y };
+              else {
+                let held = 1, lastT1 = -1;
+                for (let i = 0; i < jug.THROWS.length; i++) {
+                  const th = jug.THROWS[i];
+                  if (th.obj === 1 && th.t1 <= t && th.t1 > lastT1) { lastT1 = th.t1; held = th.s1; }
+                }
+                d1 = held < 0 ? { x: hands[0].x, y: hands[0].y } : { x: hands[1].x, y: hands[1].y };
+              }
+            }
+          } else if (t < jug.T_PUT_BOT) {
+            d1 = { x: hands[1].x, y: hands[1].y };
+          } else {
+            d1 = { x: jug.CX, y: jug.BOT_Y };
+          }
+
+          const off0 = Math.hypot(d0.x - jug.CX, d0.y - jug.TOP_Y) >= 0.05;
+          const off1 = Math.hypot(d1.x - jug.CX, d1.y - jug.BOT_Y) >= 0.05;
+          pullJugHide = (off0 ? 1 : 0) | (off1 ? 2 : 0);
+          pullJugD0x = d0.x; pullJugD0y = d0.y; pullJugD0a = d0a;
+          pullJugD1x = d1.x; pullJugD1y = d1.y; pullJugD1a = d1a;
+
+          let fx = 0;
+          if ((t >= 0.90 && t < 1.28) || (t >= jug.T_NOTICE && t < jug.T_NOTICE + 0.28)) fx |= 1;
+          if (t >= jug.T_BONK && t < jug.T_BONK + 0.50) fx |= 2;
+          if (t >= jug.T_FIX_TAP && t < jug.T_FIX_TAP + 0.22) fx |= 4;
+          if (t >= jug.T_WHISTLE) fx |= 8;
+          pullJugFx = fx;
+
+          pullJugEyes = eyes;
+          pullJugEyeOx = eox;
+          pullJugEyeOy = eoy;
+          const bmEyes = eyes === 1 ? E_HAPPY : (eyes === 2 || eyes === 3 ? E_CLOSED : E_NONE);
+          pullSetPose(hip.x, hip.y, tilt, hands, feet, true, 1, bmEyes, false, hdx, hdy, 0, 0, false, false);
+          return false;
+        }
+
+        // === 갈래 1: 턱걸이 (0 자리) ===
+        if (pullKind === 1) {
+          const reps = pullReps;
+          const hs = pullHardScale;
+          const repBase = 0.80 + 0.58;
+          const repDur = [1.05 * hs, 1.15 * hs, 1.25 * hs, 1.20 * hs];
+          let totalRep = 0;
+          for (let i = 0; i < reps; i++) totalRep += repDur[i];
+          const T_HANG_END = repBase + totalRep + 0.30;
+          const T_DROP_END = T_HANG_END + 0.36;
+          const T_LAND_END = T_DROP_END + 0.24;
+          const T_SIT_IN   = T_LAND_END + 0.36;
+          const T_REST_END = T_SIT_IN + 3.68;
+          const T_DONE     = T_REST_END + 0.36;
+
+          let dy0 = 0;
+          if (t >= 0.74 && t < T_HANG_END) {
+            const d0 = t - 0.74;
+            dy0 += 0.65 * pullEaseOut(d0 / 0.10) + pullSpring(d0, 1.35, 15.0, 4.2);
+            let rt = t - repBase;
+            for (let i = 0; i < reps; i++) {
+              if (rt >= 0 && rt < repDur[i]) {
+                const q = rt / repDur[i];
+                dy0 -= 0.32 * Math.sin(q * PI);
+                if (q > 0.72) dy0 += pullSpring(rt - repDur[i] * 0.72, 0.55, 16.0, 5.5);
+              }
+              rt -= repDur[i];
+            }
+          } else if (t >= T_HANG_END) {
+            dy0 += pullSpring(t - T_HANG_END, -1.15, 17.0, 4.8);
+          }
+          pullBarDy = dy0;
+          pullBarAng = 0;
+          pullBarD = d;
+
+          if (t < 0.32) {
+            const p = t / 0.32;
+            const blend = pullEase(Math.min(1, p / 0.35));
+            const clap = Math.sin(p * PI * 2) * 0.8;
+            const hip = { x: barX, y: GY - 11.4 };
+            const sh = { x: barX, y: hip.y - 7.0 };
+            const hands = [
+              { x: pullLerp(sh.x - 2.2, sh.x - 2.2 - Math.abs(clap), blend), y: pullLerp(sh.y + 6.8, sh.y + 2.8, blend) },
+              { x: pullLerp(sh.x + 2.2, sh.x + 2.2 + Math.abs(clap), blend), y: pullLerp(sh.y + 6.8, sh.y + 2.8, blend) },
+            ];
+            const feet = [{ x: barX - 2.4, y: GY - 0.9 }, { x: barX + 2.4, y: GY - 0.9 }];
+            pullSetPose(hip.x, hip.y, 0, hands, feet, true, 1, p > 0.55 ? E_HAPPY : E_NONE, false, 0, -0.7, 0, 0, false, p > 0.55);
+            return false;
+          }
+          if (t < 0.44) {
+            const p = pullEase((t - 0.32) / 0.12);
+            const hip = { x: barX, y: pullLerp(GY - 11.4, GY - 7.8, p) };
+            const sh = { x: barX, y: hip.y - 7.0 };
+            const hands = [
+              { x: sh.x - 3.6, y: pullLerp(sh.y + 2.8, sh.y - 3.2, p) },
+              { x: sh.x + 3.6, y: pullLerp(sh.y + 2.8, sh.y - 3.2, p) },
+            ];
+            const feet = [{ x: barX - 2.6, y: GY - 0.9 }, { x: barX + 2.6, y: GY - 0.9 }];
+            pullSetPose(hip.x, hip.y, 0, hands, feet, true, 1, E_NONE, true, 0, -0.3, 0);
+            return false;
+          }
+          if (t < 0.80) {
+            if (t - dt < 0.44) sfx('jump');
+            const p = (t - 0.44) / 0.36;
+            const ep = p * 0.70 + pullEase(p) * 0.30;
+            const hipY = pullLerp(GY - 7.8, BAR_Y + dy0 + 15.2, ep);
+            const shY = hipY - 7.0;
+            const handY = Math.max(BAR_Y + dy0, pullLerp(shY - 3.2, BAR_Y + dy0, ep));
+            const hxOff = pullLerp(3.6, GRIP, ep);
+            const hands = [{ x: barX - hxOff, y: handY }, { x: barX + hxOff, y: handY }];
+            pullClampHands({ x: barX, y: shY }, hands, 9.85);
+            const feet = [{ x: barX - 2.4, y: Math.min(GY - 0.9, hipY + 11.4) }, { x: barX + 2.4, y: Math.min(GY - 0.9, hipY + 11.4) }];
+            pullSetPose(barX, hipY, 0, hands, feet, true, 1, E_NONE, true, 0, -0.5, 0);
+            return false;
+          }
+          if (t < T_HANG_END) {
+            if (t - dt < 0.80) sfx('grab');
+            const by = BAR_Y + dy0;
+            let pull = 0, sway = 0, shake = 0, tuck = 0, kick = 0, cross = 0;
+            if (t < repBase) {
+              const d0 = t - 0.80;
+              sway = pullSpring(d0, 2.2, 9.5, 3.2);
+              tuck = 0.25 * Math.sin(bdCl(d0 / 0.55, 0, 1) * PI);
+              pull = 0.02;
+            } else if (t < repBase + totalRep) {
+              let rt = t - repBase;
+              let idx = 0;
+              while (idx < reps - 1 && rt >= repDur[idx]) { rt -= repDur[idx]; idx++; }
+              const dur = repDur[idx];
+              const q = rt / dur;
+              const isHard = idx === reps - 1;
+              const peak = isHard ? 0.97 : (idx === 0 ? 1.0 : 0.98);
+              if (!isHard) {
+                if (q < 0.42) pull = peak * pullEase(q / 0.42);
+                else if (q < 0.62) pull = peak;
+                else pull = peak * (1 - pullEase((q - 0.62) / 0.38));
+                sway = (0.25 + 0.15 * idx) * Math.sin(rt * 5.2);
+                tuck = (0.35 + 0.15 * idx) * pull;
+                if (idx >= 1 && pullStyle > 0.35) cross = pullEase(Math.min(1, rt / 0.3));
+              } else {
+                const stall = 0.46 + 0.10 * pullStyle;
+                if (q < 0.28) pull = stall * pullEase(q / 0.28);
+                else if (q < 0.56) {
+                  pull = stall + 0.08 * pullEase((q - 0.28) / 0.28);
+                  shake = (0.45 + 0.25 * pullStyle) * Math.sin(t * 52);
+                  kick = (0.45 + 0.40 * (1 - pullStyle)) * Math.sin(t * 19);
+                } else if (q < 0.76) {
+                  pull = pullLerp(stall + 0.08, peak, pullEase((q - 0.56) / 0.20));
+                  shake = 0.38 * Math.sin(t * 48);
+                  kick = 0.30 * Math.sin(t * 16);
+                } else {
+                  pull = peak * (1 - pullEaseIn((q - 0.76) / 0.24));
+                }
+                sway = 0.55 * Math.sin(rt * 6.0);
+                tuck = 0.65 * pull;
+                cross = 0.8;
+              }
+              if (pull >= 0.90 && pullRepDone <= idx) {
+                pullRepDone = idx + 1;
+                pullCountText = pullRepDone;
+                pullCountT = 0;
+                pullCountDur = 0.65;
+                sfx('step');
+              }
+            } else {
+              sway = pullSpring(t - (repBase + totalRep), 1.4, 9.0, 3.0);
+              tuck = 0.05;
+            }
+            const hands = [{ x: barX - GRIP, y: by }, { x: barX + GRIP, y: by }];
+            const shX = barX + sway + shake;
+            let shY = pullLerp(by + 8.30, by - 1.35, pull);
+            shY = pullClampArmShY(shX, shY, hands, 9.85);
+            const tilt = sway * 0.045 + shake * 0.03;
+            const hip = { x: shX - Math.sin(tilt) * 7.0, y: shY + Math.cos(tilt) * 7.0 };
+            const baseLen = pullLerp(11.7, 9.8, tuck);
+            const fxs = pullLerp(1.6, 0.7, tuck);
+            const feet = cross > 0
+              ? [
+                  { x: hip.x + fxs * cross + kick * 1.1, y: hip.y + baseLen - 0.7 },
+                  { x: hip.x - fxs * cross - kick * 1.1, y: hip.y + baseLen + 0.1 },
+                ]
+              : [
+                  { x: hip.x - fxs + sway * 0.8 + kick * 1.2, y: hip.y + baseLen - Math.abs(kick) * 0.9 },
+                  { x: hip.x + fxs + sway * 0.8 - kick * 1.2, y: hip.y + baseLen - Math.abs(kick) * 0.7 },
+                ];
+            pullClampFeet(hip, feet, 12.35);
+            pullShake = shake;
+            pullSetPose(hip.x, hip.y, tilt, hands, feet, true, 1, E_NONE, true, shake * 0.6, 0, 0, 0, true);
+            return false;
+          }
+          if (t < T_DROP_END) {
+            const p = (t - T_HANG_END) / 0.36;
+            const pa = Math.pow(p, 1.10);
+            const hipY = pullLerp(BAR_Y + 15.3, GY - 8.8, pa);
+            const shY = hipY - 7.0;
+            const handY = pullLerp(BAR_Y, shY - 1.5, p);
+            const hxOff = pullLerp(GRIP, 4.2, pullEase(p));
+            const hands = [{ x: barX - hxOff, y: handY }, { x: barX + hxOff, y: handY }];
+            pullClampHands({ x: barX, y: shY }, hands, 9.85);
+            const feet = [{ x: barX - 2.6, y: Math.min(GY - 0.9, hipY + 11.4) }, { x: barX + 2.6, y: Math.min(GY - 0.9, hipY + 11.4) }];
+            pullSetPose(barX, hipY, 0, hands, feet, true, 1, E_NONE, true, 0, 0.3, 0);
+            return false;
+          }
+          if (t < T_LAND_END) {
+            if (t - dt < T_DROP_END) { sfx('land'); bdDust(barX, GY, 4); }
+            const d0 = t - T_DROP_END;
+            const p = Math.sin((d0 / 0.24) * PI);
+            const q = pullEase(d0 / 0.24);
+            const hip = { x: barX, y: GY - 11.0 + 2.2 * p };
+            const sh = { x: barX, y: hip.y - 7.0 };
+            const hy = pullLerp(sh.y - 1.5, sh.y + 5.6, q);
+            const hands = [{ x: sh.x - 4.2, y: hy }, { x: sh.x + 4.2, y: hy }];
+            const feet = [{ x: barX - 2.8, y: GY - 0.9 }, { x: barX + 2.8, y: GY - 0.9 }];
+            pullSetPose(hip.x, hip.y, 0, hands, feet, true, 1, E_CLOSED, false, 0, 0.5, 0);
+            return false;
+          }
+          if (t < T_SIT_IN) {
+            const p = pullEase((t - T_LAND_END) / 0.36);
+            const hip = { x: barX, y: pullLerp(GY - 11.0, GY - 6.2, p) };
+            const sh = { x: barX, y: hip.y - 7.0 };
+            const hands = [
+              { x: pullLerp(sh.x - 4.2, barX - 6.2, p), y: pullLerp(sh.y + 5.6, GY - 6.6, p) },
+              { x: pullLerp(sh.x + 4.2, barX + 6.2, p), y: pullLerp(sh.y + 5.6, GY - 6.6, p) },
+            ];
+            pullClampHands(sh, hands, 9.80);
+            const feet = [
+              { x: pullLerp(barX - 2.8, barX - 4.0, p), y: pullLerp(GY - 0.9, GY - 1.1, p) },
+              { x: pullLerp(barX + 2.8, barX + 4.0, p), y: pullLerp(GY - 0.9, GY - 1.1, p) },
+            ];
+            pullClampFeet(hip, feet, 12.35);
+            pullSetPose(hip.x, hip.y, 0, hands, feet, true, 1, E_CLOSED, false, 0, pullLerp(0.5, 0.9, p), 0);
+            return false;
+          }
+          if (t < T_REST_END) {
+            const rt = t - T_SIT_IN;
+            pullBreathT = rt;
+            let bDy = pullRestBreathDy(rt);
+            const hip = { x: barX, y: GY - 6.2 };
+            const feet = [{ x: barX - 4.0, y: GY - 1.1 }, { x: barX + 4.0, y: GY - 1.1 }];
+            const sh = { x: barX, y: hip.y - 7.0 + bDy };
+            const hands = [{ x: barX - 6.2, y: GY - 6.6 + bDy * 0.18 }, { x: barX + 6.2, y: GY - 6.6 + bDy * 0.18 }];
+            let hdX = 0, hdY = 0.8 + bDy * 0.45;
+            let eyes = rt >= 2.52 ? E_NONE : E_CLOSED;
+            pullHatMode = 0;
+            pullWipeT = -1;
+            if (rt >= 1.08 && rt < 1.98) {
+              const wp = (rt - 1.08) / 0.90;
+              pullWipeT = wp;
+              const hx = barX + hdX, hy = sh.y - 5.0 + hdY;
+              if (wp < 0.25) {
+                const q = pullEase(wp / 0.25);
+                hands[1] = { x: pullLerp(hands[1].x, hx - 2.6, q), y: pullLerp(hands[1].y, hy - 0.6, q) };
+              } else if (wp < 0.78) {
+                const q = (wp - 0.25) / 0.53;
+                const sweep = Math.sin(q * PI * 2) * 1.4 + q * 4.2;
+                hands[1] = { x: hx - 2.2 + sweep, y: hy - 0.7 - Math.abs(Math.sin(q * PI)) * 0.5 };
+                hdX = -0.35 * Math.sin(q * PI * 2);
+              } else {
+                const q = pullEase((wp - 0.78) / 0.22);
+                hands[1] = { x: pullLerp(hx + 2.0, barX + 6.2, q), y: pullLerp(hy - 0.7, GY - 6.6 + bDy * 0.18, q) };
+              }
+              pullHatMode = 2;
+              pullHatX = hx + 0.55;
+              pullHatY = hy - 2.15;
+              pullHatAng = (-7 * PI / 180) * Math.sin(wp * PI);
+            }
+            if (rt >= 3.20) {
+              const lp = pullEase((rt - 3.20) / 0.34);
+              bDy = pullLerp(bDy, 0, lp);
+              sh.y = hip.y - 7.0 + bDy;
+              hdY = pullLerp(0.8, -0.5, lp);
+              eyes = E_NONE;
+            }
+            pullClampHands(sh, hands, 9.80);
+            pullClampFeet(hip, feet, 12.35);
+            pullSetPose(hip.x, hip.y, 0, hands, feet, true, 1, eyes, false, hdX, hdY, 0, bDy);
+            return false;
+          }
+          if (t < T_DONE) {
+            pullHatMode = 0;
+            pullBreathT = 0;
+            const p = pullEase((t - T_REST_END) / 0.36);
+            const hip = { x: barX, y: pullLerp(GY - 6.2, GY - 11.0, p) };
+            const sh = { x: barX, y: hip.y - 7.0 };
+            const hands = [
+              { x: pullLerp(barX - 6.2, sh.x - 3.2, p), y: pullLerp(GY - 6.6, sh.y + 8.0, p) },
+              { x: pullLerp(barX + 6.2, sh.x + 3.2, p), y: pullLerp(GY - 6.6, sh.y + 8.0, p) },
+            ];
+            pullClampHands(sh, hands, 9.80);
+            const feet = [
+              { x: pullLerp(barX - 4.0, barX - 2.6, p), y: pullLerp(GY - 1.1, GY - 0.9, p) },
+              { x: pullLerp(barX + 4.0, barX + 2.6, p), y: pullLerp(GY - 1.1, GY - 0.9, p) },
+            ];
+            pullClampFeet(hip, feet, 12.35);
+            pullSetPose(hip.x, hip.y, 0, hands, feet, true, 1, E_NONE, false, 0, 0, 0);
+            return false;
+          }
+          sfx('done');
+          pullClearState();
+          bm.x = barX; bm.h = 0; bm.air = false; bm.vy = 0;
+          return true;
+        }
+
+        // === 갈래 3: 배 돌기 (6, 8, 9 자리) ===
+        if (pullKind === 3) {
+          const n = pullSpinNum;
+          const BY = BD_TOP + 22.5;
+          const J = 0.42;
+          const T_ = spinT(n);
+          const t0 = 1.2;
+          const t1 = t0 + J;
+          const t2 = t1 + 0.5;
+          const t3 = t2 + T_;
+          const t4 = t3 + 0.35;
+          const t5 = t4 + 0.45;
+          const T_END = t5 + 3.4;
+          const cx = barX;
+
+          const on = t >= t1 && t < t4;
+          const th = spinTurn(n, t - t2);
+          const lead = spinLead(n, t - t2, T_);
+          const w = on ? Math.abs(spinTurn(n, t - t2 + 0.03) - spinTurn(n, t - t2 - 0.03)) / 0.06 : 0;
+          const sag = t < t2 ? 0.7 * Math.sin(PI * spinSm(t1, t1 + 0.3, t))
+                             : (on ? 0.9 * Math.abs(Math.sin(th)) * Math.min(1, w / 9.0) : 0);
+
+          pullSpinOn = on ? 1 : 0;
+          pullSpinTh = th;
+          pullSpinNod = lead.nod;
+          pullSpinTuck = lead.tuck;
+          pullSpinKick = n === 6 && t - t2 > 1.3 && t - t2 < 3.35 ? Math.sin(t * 22) : 0;
+          pullSpinPuff = n === 6 && t - t2 > 1.3 && t - t2 < 4.15 ? 1 : 0;
+          pullSpinW = w;
+          pullSpinT = t;
+          pullSpinSag = sag;
+          pullSpinCover = 0;
+          pullBarD = d;
+          pullBarAng = 0;
+          pullBarDy = sag;
+          pullCountText = 0;
+          pullSpinMark = 0;
+          pullStarEnd = 0;
+
+          if (on) {
+            if (t - dt < t1) sfx('grab');
+            const k = Math.trunc((th + 0.5) / (2 * PI));
+            if (k > 0 && n !== 6) {
+              pullCountText = k;
+              pullCountT = 0;
+              pullCountDur = 0.25;
+            }
+            if (n === 6 && t - t2 > 3.35 && t - t2 < 4.15) pullSpinMark = 1;
+            if (n === 8 && t - t2 > T_ - 1.6 && t - t2 < T_ - 0.1) pullSpinMark = 2;
+            pullActive = 1;
+            pullHipX = cx;
+            pullHipY = BY + sag;
+            pullTilt = 0;
+            bm.x = cx; bm.h = GY - (BY + sag);
+            return false;
+          }
+          if (t < t1) {
+            if (t < 0.75) {
+              const x = Math.max(3, cx - 22 + 22 * spinSm(0, 0.75, t));
+              const p = t * 15;
+              const hands = [{ x: x + 3 * Math.sin(p), y: 81.5 }, { x: x - 3 * Math.sin(p), y: 81.5 }];
+              const feet = [
+                { x: x + 3.2 * Math.sin(p), y: GY - Math.max(0, Math.cos(p)) * 2.2 },
+                { x: x - 3.2 * Math.sin(p), y: GY - Math.max(0, -Math.cos(p)) * 2.2 },
+              ];
+              pullSetPose(x, 80, 0.05, hands, feet, true, 1, E_NONE, false, 0, 0, 0);
+            } else {
+              if (t - dt < t0 && t >= t0) sfx('jump');
+              const q = spinSm(t0, t1, t);
+              const c = 1.8 * Math.sin(PI * spinSm(0.8, 1.2, t));
+              const hy = 80 + c + (BY + 1.2 - 80) * q - 3.5 * Math.sin(PI * q) * 0.6;
+              const r = spinSm(0.8, 1.1, t);
+              const hands = [
+                { x: cx - (3.2 + 3.0 * r), y: (hy + 1) * (1 - r) + BY * r },
+                { x: cx + (3.2 + 3.0 * r), y: (hy + 1) * (1 - r) + BY * r },
+              ];
+              const fy = q <= 0 ? GY : Math.min(GY, hy + 12.2);
+              const feet = [{ x: cx - 2.6, y: fy }, { x: cx + 2.6, y: fy }];
+              pullSetPose(cx, hy, 0, hands, feet, true, 1, E_NONE, true, 0, 0, 0);
+            }
+            return false;
+          }
+          if (t < t5) {
+            const q = (t - t4) / 0.45;
+            const hy = (BY + 1.2) + (80 - BY - 1.2) * q * q;
+            const hands = [{ x: cx - 6.2, y: BY + 3 * q }, { x: cx + 6.2, y: BY + 3 * q }];
+            const feet = [{ x: cx - 2.6, y: Math.min(GY, hy + 12.2) }, { x: cx + 2.6, y: Math.min(GY, hy + 12.2) }];
+            pullSetPose(cx, hy, 0, hands, feet, true, 1, E_NONE, true, 0, 0, 0);
+            return false;
+          }
+          if (t < T_END) {
+            if (t - dt < t5) sfx('land');
+            const e = t - t5;
+            const al = 1 - spinSm(1.9, 2.4, e);
+            const X = cx + al * 4.2 * Math.sin(e * 4.6);
+            const tl = al * 0.38 * Math.sin(e * 4.6 + 0.7);
+            const c = 1.6 * (1 - spinSm(0, 0.25, e));
+            const hy = 80 + c + al * 0.8;
+            const up = spinSm(2.4, 2.7, e) * (1 - spinSm(3.1, 3.35, e));
+            const hands = al > 0.05
+              ? [
+                  { x: X - 4.5 - al * 3, y: hy - 1 - al * 4 * (1 + Math.sin(e * 9)) },
+                  { x: X + 4.5 + al * 3, y: hy - 1 - al * 4 * (1 - Math.sin(e * 9)) },
+                ]
+              : [
+                  { x: X - 3.2 - 3 * up, y: hy + 1 - 5 * up },
+                  { x: X + 3.2 + 3 * up, y: hy + 1 - 5 * up },
+                ];
+            const st0 = Math.max(0, Math.sin(e * 4.6)) * 1.6 * al;
+            const st1 = Math.max(0, -Math.sin(e * 4.6)) * 1.6 * al;
+            const feet = [{ x: X - 2.8, y: GY - st0 }, { x: X + 2.8, y: GY - st1 }];
+            const eyes = al > 0.3 ? E_CLOSED : (e > 2.4 ? E_HAPPY : E_NONE);
+            pullSetPose(X, hy, tl, hands, feet, true, 1, eyes, false, 0, 0, 0, 0, false, al <= 0.3 && e > 2.4);
+            if (n === 9) pullSpinCover = 1 - spinSm(2.4, 2.6, e);
+            if (al > 0.05) {
+              pullStarT = e;
+              pullStarEnd = 10;
+            }
+            return false;
+          }
+          sfx('done');
+          pullClearState();
+          bm.x = cx; bm.h = 0; bm.air = false; bm.vy = 0;
+          return true;
+        }
+
+        // === 갈래 2: 꽈당 (7 자리) ===
+        const T7_TILT = 0.96, T7_REL = 1.80, T7_IMP = 2.24, T7_STAND = 4.50, T7_SMILE = 5.20, T7_END = 6.20;
+        const theta = pullBar7AngleAt(t);
+        pullBarAng = theta;
+        pullBarDy = 0;
+        pullBarD = d;
+        const bar7Pt = (sFromPivot) => ({
+          x: pivotX - sFromPivot * Math.cos(theta),
+          y: BAR_Y + sFromPivot * Math.sin(theta),
+        });
+
+        if (t < 0.32) {
+          const hip = { x: barX, y: GY - 11.2 };
+          const sh = { x: barX, y: hip.y - 7.0 };
+          const hands = [{ x: sh.x - 3.2, y: sh.y + 7.2 }, { x: sh.x + 3.2, y: sh.y + 7.2 }];
+          const feet = [{ x: barX - 2.4, y: GY - 0.9 }, { x: barX + 2.4, y: GY - 0.9 }];
+          pullSetPose(hip.x, hip.y, 0, hands, feet, true, 1, E_NONE, false, 0, -0.8, 0);
+          return false;
+        }
+        if (t < 0.44) {
+          const p = pullEase((t - 0.32) / 0.12);
+          const hip = { x: barX, y: pullLerp(GY - 11.2, GY - 7.8, p) };
+          const sh = { x: barX, y: hip.y - 7.0 };
+          const hands = [
+            { x: sh.x - 3.6, y: pullLerp(sh.y + 4.0, sh.y - 3.2, p) },
+            { x: sh.x + 3.6, y: pullLerp(sh.y + 4.0, sh.y - 3.2, p) },
+          ];
+          const feet = [{ x: barX - 2.6, y: GY - 0.9 }, { x: barX + 2.6, y: GY - 0.9 }];
+          pullSetPose(hip.x, hip.y, 0, hands, feet, true, 1, E_NONE, true, 0, -0.3, 0);
+          return false;
+        }
+        if (t < 0.80) {
+          if (t - dt < 0.44) sfx('jump');
+          const p = (t - 0.44) / 0.36;
+          const ep = p * 0.70 + pullEase(p) * 0.30;
+          const hipY = pullLerp(GY - 7.8, BAR_Y + 15.2, ep);
+          const shY = hipY - 7.0;
+          const handY = Math.max(BAR_Y, pullLerp(shY - 3.2, BAR_Y, ep));
+          const hxOff = pullLerp(3.6, GRIP, ep);
+          const hands = [{ x: barX - hxOff, y: handY }, { x: barX + hxOff, y: handY }];
+          pullClampHands({ x: barX, y: shY }, hands, 9.85);
+          const feet = [{ x: barX - 2.4, y: Math.min(GY - 0.9, hipY + 11.4) }, { x: barX + 2.4, y: Math.min(GY - 0.9, hipY + 11.4) }];
+          pullSetPose(barX, hipY, 0, hands, feet, true, 1, E_NONE, true, 0, -0.5, 0);
+          return false;
+        }
+        if (t < T7_REL) {
+          if (t - dt < 0.80) sfx('grab');
+          let p = 0, slide = 0, sway = 0, kick = 0;
+          if (t < T7_TILT) {
+            sway = pullSpring(t - 0.80, 1.4, 10.0, 4.5);
+          } else {
+            p = (t - T7_TILT) / (T7_REL - T7_TILT);
+            slide = Math.pow(p, 1.45);
+            kick = Math.sin(p * PI * 5.2) * (1.2 + 1.8 * p);
+          }
+          const hands = [bar7Pt(pullLerp(15.0, 18.5, slide)), bar7Pt(pullLerp(5.0, 13.0, slide))];
+          const midX = (hands[0].x + hands[1].x) * 0.5;
+          const midY = (hands[0].y + hands[1].y) * 0.5;
+          let shX = midX + sway - 1.2 * Math.pow(p, 1.4);
+          let shY = midY + pullLerp(8.30, 7.10, p);
+          shY = pullClampArmShY(shX, shY, hands, 9.80);
+          for (let i = 0; i < 2; i++) {
+            const dx = hands[i].x - shX, dy = hands[i].y - shY;
+            if (dx * dx + dy * dy > 9.85 * 9.85) {
+              shX = midX;
+              shY = pullClampArmShY(shX, midY + 7.2, hands, 9.80);
+              break;
+            }
+          }
+          const tilt = pullLerp(0, -0.36, Math.pow(p, 1.2)) + sway * 0.03;
+          const hip = { x: shX - Math.sin(tilt) * 7.0, y: shY + Math.cos(tilt) * 7.0 };
+          const lift = p * 2.4;
+          const feet = [
+            { x: hip.x - 2.6 - p * 2.8 + kick * 1.1, y: Math.min(GY - 0.9, hip.y + 10.6 - lift - Math.abs(kick) * 0.8) },
+            { x: hip.x + 1.8 - p * 1.4 - kick * 1.1, y: Math.min(GY - 0.9, hip.y + 11.2 - lift * 0.6 - Math.max(0, -kick) * 0.8) },
+          ];
+          pullClampFeet(hip, feet, 12.35);
+          pullSetPose(hip.x, hip.y, tilt, hands, feet, true, 1, E_NONE, true, -0.4 * p, 0, -1, 0, true);
+          return false;
+        }
+        if (t < T7_IMP) {
+          const thR = 52 * PI / 180;
+          const h0L = { x: pivotX - 18.5 * Math.cos(thR), y: BAR_Y + 18.5 * Math.sin(thR) };
+          const h0R = { x: pivotX - 13.0 * Math.cos(thR), y: BAR_Y + 13.0 * Math.sin(thR) };
+          const midX = (h0L.x + h0R.x) * 0.5, midY = (h0L.y + h0R.y) * 0.5;
+          const shX0 = midX - 1.2;
+          const shY0 = pullClampArmShY(shX0, midY + 7.1, [h0L, h0R], 9.80);
+          const hipX0 = shX0 - Math.sin(-0.36) * 7.0, hipY0 = shY0 + Math.cos(-0.36) * 7.0;
+          const fallX = barX - 10.5;
+          const p = (t - T7_REL) / (T7_IMP - T7_REL);
+          const pa = p * p;
+          const hip = { x: pullLerp(hipX0, fallX, pullEase(p)), y: pullLerp(hipY0, GY - 3.6, pa) };
+          const tilt = pullLerp(-0.36, -0.62, p);
+          const sh = { x: hip.x + Math.sin(tilt) * 7.0, y: hip.y - Math.cos(tilt) * 7.0 };
+          const hands = [
+            { x: sh.x - 5.2, y: sh.y - 3.8 + p * 1.5 },
+            { x: sh.x + 3.8, y: sh.y - 4.8 + p * 1.2 },
+          ];
+          pullClampHands(sh, hands, 9.85);
+          const feet = [
+            { x: hip.x - 5.5, y: Math.min(GY - 0.9, hip.y + pullLerp(8.0, -3.5, p)) },
+            { x: hip.x + 3.5, y: Math.min(GY - 0.9, hip.y + pullLerp(9.0, -4.2, p)) },
+          ];
+          pullClampFeet(hip, feet, 12.35);
+          pullSetPose(hip.x, hip.y, tilt, hands, feet, true, -1, E_WIDE, false, -0.5, -0.4, -1);
+          return false;
+        }
+        if (t < T7_STAND) {
+          if (t - dt < T7_IMP) {
+            sfx('land');
+            bdDust(barX - 10.5, GY, 7);
+            pullStarT = 0;
+            pullStarEnd = 2.6;
+          }
+          const dtI = t - T7_IMP;
+          const fallX = barX - 10.5;
+          const bounce = dtI < 0.22 ? -Math.sin((dtI / 0.22) * PI) * 1.8 : 0;
+          const hip = { x: fallX, y: GY - 3.6 + bounce };
+          const tilt = pullLerp(-0.45, -0.05, pullEase(dtI / 0.45));
+          const sh = { x: hip.x + Math.sin(tilt) * 7.0, y: hip.y - Math.cos(tilt) * 7.0 };
+          const hx = hip.x + Math.sin(tilt) * 12.0 + 0.6, hy = hip.y - Math.cos(tilt) * 12.0 - 0.4;
+          const hands = [{ x: hip.x - 5.8, y: GY - 1.4 }, { x: hip.x + 5.8, y: GY - 1.4 }];
+          pullClampHands(sh, hands, 9.85);
+          const legV = dtI < 0.55 ? pullLerp(4.2, 1.0, pullEase(dtI / 0.55)) : 0.5;
+          const feet = [{ x: hip.x - 6.8, y: GY - 1.1 - legV }, { x: hip.x + 6.8, y: GY - 1.1 - legV * 0.85 }];
+          pullClampFeet(hip, feet, 12.35);
+          if (dtI < 1.10) {
+            const hp = dtI / 1.10;
+            pullHatMode = 1;
+            pullHatX = pullLerp(hx - 2.0, hx + 0.55, hp);
+            pullHatY = pullLerp(hy - 2.5, hy - 2.15, hp) - 13.5 * 4.0 * hp * (1 - hp);
+            pullHatAng = pullLerp(0, -14 * PI / 180 + 2 * PI, hp);
+          } else {
+            pullHatMode = 2;
+            pullHatX = hx + 0.55;
+            pullHatY = hy - 2.15;
+            pullHatAng = -14 * PI / 180;
+          }
+          const eyes = dtI < 0.35 ? E_CLOSED : E_NONE;
+          pullSetPose(hip.x, hip.y, tilt, hands, feet, true, 1, eyes, false, 0.6, -0.4, 0);
+          return false;
+        }
+        if (t < T7_SMILE) {
+          const p = pullEase((t - T7_STAND) / (T7_SMILE - T7_STAND));
+          const fallX = barX - 10.5;
+          const hip = { x: pullLerp(fallX, barX, p), y: pullLerp(GY - 3.6, GY - 11.0, p) };
+          const sh = { x: hip.x, y: hip.y - 7.0 };
+          const hands = [
+            { x: pullLerp(hip.x - 5.8, sh.x - 3.2, p), y: pullLerp(GY - 1.4, sh.y + 8.0, p) },
+            { x: pullLerp(hip.x + 5.8, sh.x + 2.5, p), y: pullLerp(GY - 1.4, sh.y - 4.0, p) },
+          ];
+          pullClampHands(sh, hands, 9.85);
+          const feet = [{ x: pullLerp(hip.x - 6.8, hip.x - 2.6, p), y: GY - 0.9 }, { x: pullLerp(hip.x + 6.8, hip.x + 2.6, p), y: GY - 0.9 }];
+          pullClampFeet(hip, feet, 12.35);
+          pullHatMode = 2;
+          pullHatX = hip.x + 0.55 * (1 - p);
+          pullHatY = hip.y - 12.0 - 2.15;
+          pullHatAng = (-14 * PI / 180) * (1 - p);
+          pullSetPose(hip.x, hip.y, 0, hands, feet, true, 1, E_NONE, false, 0, 0, 0);
+          return false;
+        }
+        if (t < T7_END) {
+          if (t - dt < T7_SMILE) sfx('done');
+          pullHatMode = 0;
+          const hip = { x: barX, y: GY - 11.0 };
+          const sh = { x: barX, y: hip.y - 7.0 };
+          const hands = [{ x: sh.x - 3.6, y: sh.y + 7.2 }, { x: sh.x + 3.6, y: sh.y + 7.2 }];
+          const feet = [{ x: barX - 2.6, y: GY - 0.9 }, { x: barX + 2.6, y: GY - 0.9 }];
+          pullSetPose(hip.x, hip.y, 0, hands, feet, true, 1, E_HAPPY, false, 0, 0, 0, 0, false, true);
+          return false;
+        }
+        pullClearState();
+        bm.x = barX; bm.h = 0; bm.air = false; bm.vy = 0;
+        return true;
+      }
     }
     return true;
   }
@@ -1131,6 +2550,38 @@ SOFTWARE.
       bdWalk(frnd(20, 118), F_IDLE);
       bdPush(bdMk(A_UMB, F_IDLE, frnd(8, 16)));
       return;
+    }
+    // 철봉 체조 (A_PULL): 졸림·비 아닐 때, ~15% (추우면 ~22%), 연속 금지, 시간 충분할 때만
+    const cold = wx === 4 || (wxNow.temp !== null && wxNow.temp <= 0);
+    if ((wx === 0 || wx === 4) && !bdPre && bdGoal === 0) {
+      const cands = [], kinds = [], durs = [];
+      for (let d = 0; d < 4; d++) {
+        const sn = pullSpinDigitAt(d);
+        if (isPullZeroSlot(d) && pullLastKind !== 1) { cands.push(d); kinds.push(1); durs.push(12.0); }
+        else if (isPullSevenSlot(d) && pullLastKind !== 2) { cands.push(d); kinds.push(2); durs.push(7.0); }
+        else if (sn !== 0 && pullLastKind !== 3) { cands.push(d); kinds.push(3); durs.push(spinDur(sn)); }
+      }
+      if (pullLastKind !== 4) {
+        cands.push(4); kinds.push(4); durs.push(jug.DUR);
+      }
+      if (cands.length > 0 && random(1000) < (cold ? 220 : 150)) {
+        const pick = random(cands.length);
+        const d = cands[pick];
+        const kind = kinds[pick];
+        const targetX = kind === 4 ? jug.SIDE_X : BD_DX[d] + BD_DW * 0.5;
+        const walkDist = Math.abs(targetX - bm.x);
+        const needSec = walkDist / 34.0 + durs[pick] + 1.5;
+        const leftSec = 60.0 - bdSecF;
+        if (leftSec >= needSec && (!onTime || leftSec >= needSec + bdPlanTime(bdNxt, targetX, false))) {
+          const a = bdMk(A_PULL, F_IDLE);
+          a.d = kind === 4 ? 1 : d;
+          a.s = kind;
+          if (kind !== 4) scareBirdsOnDigit(d);
+          bdWalk(targetX, F_IDLE);
+          bdPush(a);
+          return;
+        }
+      }
     }
     const seats = [];
     for (let d = 0; d < 4; d++) {
@@ -1730,6 +3181,77 @@ SOFTWARE.
     ctx.stroke();
     return tw;
   }
+  function ringL(lx, ly, r, wd, col) {
+    ctx.strokeStyle = css(col);
+    ctx.lineWidth = Math.max(0.4, wd);
+    ctx.beginPath();
+    ctx.arc(lx + bdOX, ly + bdOY, Math.max(0.2, r), 0, 2 * PI);
+    ctx.stroke();
+  }
+  // C++ v171 moonL: p = 0 그믐, 0.25 상현, 0.5 보름, 0.75 하현. 밝은 구간만 칠함
+  function moonL(lx, ly, r, p, col) {
+    if (p <= 0.01 || p >= 0.99) return;
+    const q = Math.cos(p * 2 * PI);
+    const steps = 28;
+    const leftPts = [];
+    const rightPts = [];
+    for (let i = 0; i <= steps; i++) {
+      const dy = -r + (2 * r * i) / steps;
+      const hw = Math.sqrt(Math.max(0, r * r - dy * dy));
+      const a = lx + (p < 0.5 ? q * hw : -hw);
+      const b = lx + (p < 0.5 ? hw : -q * hw);
+      leftPts.push([a, ly + dy]);
+      rightPts.push([b, ly + dy]);
+    }
+    ctx.fillStyle = css(col);
+    ctx.beginPath();
+    ctx.moveTo(leftPts[0][0] + bdOX, leftPts[0][1] + bdOY);
+    for (let i = 1; i < leftPts.length; i++) ctx.lineTo(leftPts[i][0] + bdOX, leftPts[i][1] + bdOY);
+    for (let i = rightPts.length - 1; i >= 0; i--) ctx.lineTo(rightPts[i][0] + bdOX, rightPts[i][1] + bdOY);
+    ctx.closePath();
+    ctx.fill();
+  }
+  function drawKoTxt(s, x, y, col, align = 'left', size = 6, weight = 600) {
+    ctx.fillStyle = css(col);
+    ctx.font = `${weight} ${size}px ${KO_FONT}`;
+    ctx.textAlign = align;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(s, x + bdOX, y + bdOY);
+  }
+  function measureKoTxt(s, size = 6, weight = 600) {
+    ctx.font = `${weight} ${size}px ${KO_FONT}`;
+    return ctx.measureText(s).width;
+  }
+  function segNumW(s, h) {
+    let sum = 0;
+    let cnt = 0;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === '-') { sum += h * 0.36 + h * 0.26; cnt++; }
+      else if (ch >= '0' && ch <= '9') { sum += h * 0.5 + h * 0.26; cnt++; }
+    }
+    return cnt > 0 ? sum - h * 0.26 : 0;
+  }
+  function drawGroundSegNum(s, x, y, h, col) {
+    const w = h * 0.5, m = h * 0.5, g = h * 0.1, t = h * 0.135, gap = h * 0.26;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (ch === '-') {
+        cap(x + 0.4, y + m, x + h * 0.36, y + m, t, col);
+        x += h * 0.36 + gap;
+      } else if (ch >= '0' && ch <= '9') {
+        const k = BD_MASK[ch.charCodeAt(0) - 48];
+        if (k & (1 << 0)) cap(x + g, y,     x + w - g, y,     t, col);
+        if (k & (1 << 1)) cap(x + w, y + g, x + w,     y + m - g, t, col);
+        if (k & (1 << 2)) cap(x + w, y + m + g, x + w, y + h - g, t, col);
+        if (k & (1 << 3)) cap(x + g, y + h, x + w - g, y + h, t, col);
+        if (k & (1 << 4)) cap(x,     y + m + g, x,     y + h - g, t, col);
+        if (k & (1 << 5)) cap(x,     y + g, x,         y + m - g, t, col);
+        if (k & (1 << 6)) cap(x + g, y + m, x + w - g, y + m, t, col);
+        x += w + gap;
+      }
+    }
+  }
 
   // ── 부품 그리기 (막대, 크레이트, 인부, 날씨, 하늘) ────────────────────────
   function bdBarRot(x, y, ang, col, outline, ol) {
@@ -1794,7 +3316,465 @@ SOFTWARE.
     }
     cap(cx, cy - R * 0.7, cx, cy - R * 0.7 - 1.5, 1, rib);
   }
+  function pullEllipse(cx, cy, rx, ry, col) {
+    ctx.save();
+    ctx.translate(cx + bdOX, cy + bdOY);
+    ctx.scale(Math.max(0.1, rx), Math.max(0.1, ry));
+    ctx.fillStyle = css(col);
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, 2 * PI);
+    ctx.fill();
+    ctx.restore();
+  }
+  function drawPullSlotBar(d, ang, dy, col, hi, slot = 0) {
+    if (d < 0 || d > 3) return;
+    if (Math.abs(ang) < 1e-4) {
+      const b = bdSlot(d, slot);
+      const x0 = Math.trunc(b.x - 8.5);
+      const y0 = Math.trunc(b.y - 2.5) + dy;
+      fillRoundRect(x0, y0, 17, 5, 2, col);
+      if (hi) fillRect(x0 + 3, y0 + 1, 11, 1, mixc(COL_WHITE, col, 110));
+      return;
+    }
+    // 경첩: 오른쪽 기둥 위 중심 (BD_DX[d]+BD_DW-2.5, BD_TOP+2.5), ctx.rotate 미사용
+    const pvx = BD_DX[d] + BD_DW - 2.5;
+    const pvy = BD_TOP + 2.5;
+    const cs = Math.cos(ang), sn = Math.sin(ang);
+    const P = (u, v) => {
+      const lx = u - 10.0;
+      const ly = v;
+      return { x: pvx + lx * cs + ly * sn + bdOX, y: pvy - lx * sn + ly * cs + bdOY };
+    };
+    const hw = 8.5, hh = 2.5, r = 2.0;
+    const p0 = P(-hw + r, -hh), p1 = P(hw - r, -hh), c1 = P(hw, -hh), p2 = P(hw, -hh + r);
+    const p3 = P(hw, hh - r), c2 = P(hw, hh), p4 = P(hw - r, hh);
+    const p5 = P(-hw + r, hh), c3 = P(-hw, hh), p6 = P(-hw, hh - r);
+    const p7 = P(-hw, -hh + r), c4 = P(-hw, -hh);
+    ctx.fillStyle = css(col);
+    ctx.beginPath();
+    ctx.moveTo(p0.x, p0.y);
+    ctx.lineTo(p1.x, p1.y);
+    ctx.quadraticCurveTo(c1.x, c1.y, p2.x, p2.y);
+    ctx.lineTo(p3.x, p3.y);
+    ctx.quadraticCurveTo(c2.x, c2.y, p4.x, p4.y);
+    ctx.lineTo(p5.x, p5.y);
+    ctx.quadraticCurveTo(c3.x, c3.y, p6.x, p6.y);
+    ctx.lineTo(p7.x, p7.y);
+    ctx.quadraticCurveTo(c4.x, c4.y, p0.x, p0.y);
+    ctx.closePath();
+    ctx.fill();
+    if (hi) {
+      const h0 = P(-5.5, -1.0), h1 = P(5.5, -1.0);
+      cap(h0.x - bdOX, h0.y - bdOY, h1.x - bdOX, h1.y - bdOY, 1.0, mixc(COL_WHITE, col, 110));
+    }
+  }
+  function drawPullHelmet(cx, cy, ang, ol) {
+    const cs = Math.cos(ang), sn = Math.sin(ang);
+    const R = (lx, ly) => ({ x: cx + lx * cs + ly * sn, y: cy - lx * sn + ly * cs });
+    const d1 = R(-1.8, -1.6), d2 = R(1.8, -1.6);
+    const b1 = R(-4.75, 0.0), b2 = R(4.75, 0.0);
+    const h1 = R(-1.2, -2.5), h2 = R(1.2, -2.5);
+    cap(d1.x, d1.y, d2.x, d2.y, 5.2, ol);
+    cap(b1.x, b1.y, b2.x, b2.y, 2.5, ol);
+    cap(d1.x, d1.y, d2.x, d2.y, 3.8, T.pri);
+    cap(b1.x, b1.y, b2.x, b2.y, 1.1, T.pri);
+    cap(h1.x, h1.y, h2.x, h2.y, 0.7, mixc(COL_WHITE, T.pri, 120));
+  }
+  function drawPullCount() {
+    if (pullBarD < 0) return;
+    const ol = C565(8, 9, 14);
+    if (pullKind === 3) {
+      const cx = BD_DX[pullBarD] + BD_DW * 0.5;
+      const cy = BD_TOP - 6.5;
+      if (pullSpinMark === 1) {
+        cap(cx - 1.6, cy - 2.4, cx + 1.4, cy - 2.4, 2.2, ol);
+        cap(cx + 1.4, cy - 2.4, cx + 0.2, cy + 0.4, 2.2, ol);
+        dot(cx, cy + 2.4, 1.2, ol);
+        cap(cx - 1.6, cy - 2.4, cx + 1.4, cy - 2.4, 1.1, T.acc);
+        cap(cx + 1.4, cy - 2.4, cx + 0.2, cy + 0.4, 1.1, T.acc);
+        dot(cx, cy + 2.4, 0.65, T.acc);
+      } else if (pullSpinMark === 2) {
+        let ex = cx + 9.0;
+        if (ex > 152) ex = cx - 9.0;
+        const red = C565(255, 120, 90);
+        cap(ex, cy - 3.0, ex, cy + 0.6, 2.4, ol);
+        dot(ex, cy + 2.5, 1.25, ol);
+        cap(ex, cy - 3.0, ex, cy + 0.6, 1.2, red);
+        dot(ex, cy + 2.5, 0.7, red);
+      } else if (pullCountText > 0) {
+        const s = String(pullCountText % 10);
+        drawGroundSegNum(s, cx - 0.5, cy, 6.2, ol);
+        drawGroundSegNum(s, cx + 0.5, cy, 6.2, ol);
+        drawGroundSegNum(s, cx, cy - 0.5, 6.2, ol);
+        drawGroundSegNum(s, cx, cy + 0.5, 6.2, ol);
+        drawGroundSegNum(s, cx, cy, 6.2, T.acc);
+      }
+      return;
+    }
+    if (pullCountText === 0) return;
+    const p = bdCl(pullCountT / Math.max(0.05, pullCountDur), 0, 1);
+    const lift = -3.8 * pullEaseOut(p);
+    let x = BD_DX[pullBarD] + BD_DW + 1.5;
+    const y = BD_TOP - 7.5 + lift;
+    if (x > 148) x = BD_DX[pullBarD] - 6.0;
+    const s = String(pullCountText % 10);
+    drawGroundSegNum(s, x - 0.5, y, 6.2, ol);
+    drawGroundSegNum(s, x + 0.5, y, 6.2, ol);
+    drawGroundSegNum(s, x, y - 0.5, 6.2, ol);
+    drawGroundSegNum(s, x, y + 0.5, 6.2, ol);
+    drawGroundSegNum(s, x, y, 6.2, T.acc);
+  }
+  function drawPullStars() {
+    if (pullStarEnd <= 0) return;
+    const dt = pullStarT;
+    const hx = pullHipX + Math.sin(pullTilt) * 12.0 + bm.hdx;
+    const hy = pullHipY - Math.cos(pullTilt) * 12.0 + bm.hdy;
+    const ol = C565(8, 9, 14);
+    if (pullKind === 3) {
+      for (let i = 0; i < 3; i++) {
+        const g = dt * 5.0 + i * (2 * PI / 3);
+        const sx = hx + 7.0 * Math.cos(g);
+        const sy = hy - 6.0 + 1.8 * Math.sin(g);
+        dot(sx, sy, 1.9, ol);
+        cap(sx - 1.5, sy, sx + 1.5, sy, 0.85, C565(255, 225, 90));
+        cap(sx, sy - 1.5, sx, sy + 1.5, 0.85, C565(255, 225, 90));
+      }
+      return;
+    }
+    let fade = 1.0;
+    if (dt < 0.12) fade = dt / 0.12;
+    else if (dt > pullStarEnd - 0.25) fade = bdCl((pullStarEnd - dt) / 0.25, 0, 1);
+    const cx = hx, cy = hy - 7.8;
+    for (let i = 0; i < 3; i++) {
+      const ang = dt * 5.6 + i * (2 * PI / 3);
+      const sx = cx + Math.cos(ang) * 7.2;
+      const sy = cy + Math.sin(ang) * 2.1;
+      const r = 1.9 * fade;
+      const col = (i & 1) ? C565(130, 220, 255) : C565(255, 232, 95);
+      dot(sx, sy, r * 0.7 + 0.45, ol);
+      cap(sx - r, sy, sx + r, sy, 0.9, col);
+      cap(sx, sy - r, sx, sy + r, 0.9, col);
+    }
+  }
+  function drawPullJuggleDot(cx, cy, ang) {
+    dot(cx, cy, jug.R_DOT, T.pri);
+    const baseAng = Math.atan2(-0.6, -0.6);
+    const rad = Math.abs(ang) < 1e-4 ? 0.8485281 : 1.15;
+    const a = baseAng + ang;
+    dot(cx + Math.cos(a) * rad, cy + Math.sin(a) * rad, 0.675, C565(255, 232, 145));
+  }
+  function drawPullJuggle() {
+    if (pullKind !== 4) return;
+    if (pullJugHide & 1) drawPullJuggleDot(pullJugD0x, pullJugD0y, pullJugD0a);
+    if (pullJugHide & 2) drawPullJuggleDot(pullJugD1x, pullJugD1y, pullJugD1a);
+  }
+  function drawPullJuggleFx() {
+    if (pullKind !== 4 || pullJugFx === 0) return;
+    const t = pullJugT;
+    const hx = pullHipX + Math.sin(pullTilt) * 12.0 + bm.hdx;
+    const hy = pullHipY - Math.cos(pullTilt) * 12.0 + pullTorsoDy + bm.hdy;
+    const ol = C565(8, 9, 14);
+    if (pullJugFx & 1) {
+      const ex = hx + 3.5, ey = hy - 12.5;
+      cap(ex, ey, ex, ey + 3.2, 2.2, ol);
+      dot(ex, ey + 5.0, 1.15, ol);
+      cap(ex, ey, ex, ey + 3.2, 1.1, T.pri);
+      dot(ex, ey + 5.0, 0.65, T.pri);
+    }
+    if (pullJugFx & 2) {
+      const dt = t - jug.T_BONK;
+      const p = bdCl(dt / 0.50, 0, 1);
+      const sc = 1.0 - p * 0.45;
+      const bx = hx, by = hy - 4.2;
+      const c1 = C565(255, 232, 110);
+      const c2 = T.pri;
+      for (let i = 0; i < 6; i++) {
+        const a = i * (PI / 3) + 0.25;
+        const r0 = 1.6 + p * 1.4;
+        const r1 = 6.8 * sc + p * 2.2;
+        cap(bx + Math.cos(a) * r0, by + Math.sin(a) * r0, bx + Math.cos(a) * r1, by + Math.sin(a) * r1, 1.8, ol);
+        cap(bx + Math.cos(a) * r0, by + Math.sin(a) * r0, bx + Math.cos(a) * r1, by + Math.sin(a) * r1, 0.9, (i & 1) ? c2 : c1);
+      }
+      if (dt < 0.28) dot(bx, by, 2.6 * (1 - dt / 0.28), COL_WHITE);
+    }
+    if (pullJugFx & 4) {
+      const dt = t - jug.T_FIX_TAP;
+      const p = bdCl(dt / 0.22, 0, 1);
+      const r0 = 2.2 + p * 1.2, r1 = 4.6 + p * 1.8;
+      const c = C565(255, 240, 150);
+      for (let i = 0; i < 4; i++) {
+        const a = i * (PI * 0.5) + PI * 0.25;
+        cap(jug.CX + Math.cos(a) * r0, jug.TOP_Y + Math.sin(a) * r0,
+            jug.CX + Math.cos(a) * r1, jug.TOP_Y + Math.sin(a) * r1, 0.9, c);
+      }
+    }
+    if (pullJugFx & 8) {
+      for (let i = 0; i < 2; i++) {
+        const dt = t - jug.T_WHISTLE - i * 0.38;
+        if (dt < 0 || dt > 0.72) continue;
+        const p = dt / 0.72;
+        const nx = hx + 4.8 + p * 7.5 + Math.sin(dt * 9.0) * 1.1;
+        const ny = hy - 1.5 - p * 8.0;
+        const col = i === 0 ? C565(255, 232, 130) : COL_WHITE;
+        dot(nx, ny, 1.05, col);
+        cap(nx + 0.8, ny, nx + 0.8, ny - 4.0, 0.7, col);
+        cap(nx + 0.8, ny - 4.0, nx + 2.6, ny - 3.2, 0.7, col);
+      }
+    }
+  }
+  function drawPullFx() {
+    if (pullKind !== 1 || pullBreathT <= 0) return;
+    const rt = pullBreathT;
+    const hx = pullHipX + Math.sin(pullTilt) * 12.0 + bm.hdx;
+    const hy = pullHipY - Math.cos(pullTilt) * 12.0 + pullTorsoDy + bm.hdy;
+    const ol = C565(8, 9, 14);
+    const bT0 = [0.15, 0.65, 1.35, 2.15];
+    for (let i = 0; i < 4; i++) {
+      const dt = rt - bT0[i];
+      if (dt < 0 || dt > 0.58) continue;
+      const p = dt / 0.58;
+      const side = (i & 1) ? -1 : 1;
+      const mx = hx + side * (3.6 + 6.4 * pullEaseOut(p));
+      const my = hy + 2.2 - 2.8 * p + 0.6 * Math.sin(p * PI);
+      const fade = 1 - pullEaseIn(p);
+      const col = mixc(C565(232, 246, 255), C565(90, 110, 135), Math.trunc(fade * 255));
+      const rb = (1.1 + 1.1 * pullEaseOut(p)) * (0.45 + 0.55 * fade);
+      dot(mx, my, rb, col);
+      dot(mx - 0.9 * side, my - 0.5, rb * 0.7, col);
+    }
+    const sT0 = [0.30, 1.15, 1.95];
+    for (let i = 0; i < 3; i++) {
+      const dt = rt - sT0[i];
+      if (dt < 0 || dt > 0.42) continue;
+      const p = dt / 0.42;
+      const side = i === 1 ? -1 : 1;
+      const sx = hx + side * (5.2 + 4.8 * p);
+      const sy = hy - 1.5 - 2.6 * p + 6.8 * p * p;
+      const r = pullLerp(1.0, 0.55, p);
+      dot(sx, sy, r + 0.35, ol);
+      dot(sx, sy, r, T.acc);
+    }
+  }
+  function drawPullSpin(frontPass) {
+    if (pullKind !== 3 || !pullSpinOn || pullBarD < 0) return;
+    const BY = BD_TOP + 22.5;
+    const L1 = 6.5, L2 = 6.0, PO = 2.4;
+    const cx = BD_DX[pullBarD] + BD_DW * 0.5;
+    const th = pullSpinTh;
+    const dy = pullSpinSag;
+    const tuck = pullSpinTuck;
+    const kick = pullSpinKick;
+    const nod = pullSpinNod;
+    const puff = pullSpinPuff !== 0;
+
+    const ux = Math.cos(th), uy = -Math.sin(th);
+    const fx = -Math.sin(th), fy = -Math.cos(th);
+    const bx = -fx, by = -fy;
+    const baseX = bx * PO, baseY = by * PO;
+
+    const pt = (k, xo, e, ox, oy, dx, dy_, gx, gy) => {
+      const Y = ox + dx * k + gx * e;
+      const Z = oy + dy_ * k + gy * e;
+      const s = 1.0 + Z * 0.011;
+      return { x: cx + xo * s, y: BY + dy - Y * s, z: Z, s };
+    };
+
+    const legX = -ux * Math.cos(tuck) + fx * Math.sin(tuck);
+    const legY = -uy * Math.cos(tuck) + fy * Math.sin(tuck);
+    const nkX = baseX + ux * 6.2, nkY = baseY + uy * 6.2;
+    const u2x = Math.cos(th + nod), u2y = -Math.sin(th + nod);
+    const f2x = -Math.sin(th + nod), f2y = -Math.cos(th + nod);
+    const hoX = baseX - ux * 1.2, hoY = baseY - uy * 1.2;
+
+    const hip = pt(-1.2, 0, 0, baseX, baseY, ux, uy, fx, fy);
+    const neck = pt(6.2, 0, 0, baseX, baseY, ux, uy, fx, fy);
+    const sh = pt(5.2, 0, 0, baseX, baseY, ux, uy, fx, fy);
+    const hd = pt(3.5, 0, 0.8, nkX, nkY, u2x, u2y, f2x, f2y);
+
+    const parts = [];
+    for (let side = -1; side <= 1; side += 2) {
+      const k = pt(L1, side * 1.8, 0, hoX, hoY, legX, legY, fx, fy);
+      const q = kick * side * 2.2;
+      const ldX = legX * Math.cos(0.3) - fx * Math.sin(0.3);
+      const ldY = legY * Math.cos(0.3) - fy * Math.sin(0.3);
+      const koX = hoX + legX * L1, koY = hoY + legY * L1;
+      const e = pt(L2, side * 2.2 + q * 0.3, q, koX, koY, ldX, ldY, fx, fy);
+      parts.push({ z: (hip.z + k.z + e.z) / 3, kind: 0, a: hip, b: k, c: e });
+    }
+    parts.push({ z: (hip.z + neck.z) * 0.5, kind: 1, a: hip, b: neck, c: neck });
+    for (let side = -1; side <= 1; side += 2) {
+      const h = { x: cx + side * 6.2, y: BY + dy * 0.2, z: 0, s: 1 };
+      const m = { x: (sh.x + h.x) * 0.5 + side * 2.2, y: (sh.y + h.y) * 0.5, z: 0, s: 1 };
+      const az = sh.z > -1 ? Math.max(0.6, sh.z * 0.5 + 0.8) : sh.z * 0.5;
+      parts.push({ z: az, kind: 0, a: sh, b: m, c: h });
+    }
+    parts.push({ z: hd.z, kind: 2, a: hd, b: hd, c: hd });
+    parts.sort((p, q) => p.z - q.z);
+
+    const ol = C565(8, 9, 14);
+    const ink = T.txt;
+    const pri = T.pri;
+    const brimHi = C565(215, 155, 12);
+    const brimLo = C565(190, 135, 10);
+
+    for (let idx = 0; idx < parts.length; idx++) {
+      const p = parts[idx];
+      if ((p.z > 0) !== frontPass) continue;
+      if (p.kind === 0) {
+        for (let pass = 0; pass < 2; pass++) {
+          const w = pass ? 1.8 : 3.8;
+          const col = pass ? ink : ol;
+          cap(p.a.x, p.a.y, p.b.x, p.b.y, w * (p.a.s + p.b.s) * 0.5, col);
+          cap(p.b.x, p.b.y, p.c.x, p.c.y, w * (p.b.s + p.c.s) * 0.5, col);
+        }
+      } else if (p.kind === 1) {
+        for (let pass = 0; pass < 2; pass++) {
+          const w = pass ? 1.8 : 3.8;
+          const col = pass ? ink : ol;
+          cap(p.a.x, p.a.y, p.b.x, p.b.y, w * (p.a.s + p.b.s) * 0.5, col);
+        }
+      } else {
+        const x = p.a.x, y = p.a.y, s = p.a.s;
+        const dome = () => dot(x, y - u2x * 1.6 * s, 3.75 * s, pri);
+        const brim = () => {
+          const ry = Math.max(0.55, Math.abs(u2y) * 4.3) * s;
+          pullEllipse(x, y - u2x * 0.4 * s, 4.6 * s, ry, u2y > 0.35 ? brimHi : brimLo);
+        };
+        dot(x, y, 4.9 * s, ol);
+        if (u2y > 0.35) {
+          dot(x, y, 3.5 * s, ink);
+          brim(); dome();
+        } else if (u2y < -0.35) {
+          brim(); dome();
+          dot(x, y, 3.5 * s, ink);
+        } else {
+          dot(x, y, 3.5 * s, ink);
+          const hx = x, hy = y - u2x * 2.2 * s;
+          cap(hx - 1.7 * s, hy, hx + 1.7 * s, hy, 4.0 * s, pri);
+          cap(x - 4.3 * s, y - u2x * 0.5 * s, x + 4.3 * s, y - u2x * 0.5 * s, 0.95 * s, f2y > 0 ? pri : brimLo);
+        }
+        if (f2y > 0.25) {
+          const ey = y - f2x * 2.6 * s + u2x * 0.7 * s;
+          dot(x - 1.45 * s, ey, 0.675 * s, ol);
+          dot(x + 1.45 * s, ey, 0.675 * s, ol);
+          if (puff) dot(x, ey + u2x * 2.0 * s, 0.75 * s, C565(200, 70, 70));
+        }
+      }
+    }
+
+    if (frontPass) {
+      dot(cx - 6.2, BY + dy * 0.2, 1.15, ink);
+      dot(cx + 6.2, BY + dy * 0.2, 1.15, ink);
+      if (pullSpinW > 7.0) {
+        const sj = 2.0 * Math.sin(pullSpinT * 40.0);
+        const lc = C565(150, 190, 230);
+        cap(cx - 10.6, BY - 6.0 - sj, cx - 10.6, BY + 6.0 + sj, 0.7, lc);
+        cap(cx + 10.6, BY - 6.0 - sj, cx + 10.6, BY + 6.0 + sj, 0.7, lc);
+      }
+    }
+  }
+  function drawPullMan(ol) {
+    const ux = Math.sin(pullTilt), uy = -Math.cos(pullTilt);
+    const hip = { x: pullHipX, y: pullHipY };
+    const sh = { x: hip.x + ux * 7.0, y: hip.y + uy * 7.0 + pullTorsoDy };
+    const neck = { x: hip.x + ux * 8.2, y: hip.y + uy * 8.2 + pullTorsoDy };
+    const head = { x: hip.x + ux * 12.0 + bm.hdx, y: hip.y + uy * 12.0 + pullTorsoDy + bm.hdy };
+
+    const L = [[null, null], [null, null]];
+    for (let i = 0; i < 2; i++) {
+      const side = pullLegSide !== 0 ? pullLegSide : (i ? 1 : -1);
+      const ik = bdIK(hip, { x: pullFeetX[i], y: pullFeetY[i] }, 6.5, 6.0, side);
+      L[i][0] = ik.J; L[i][1] = ik.E;
+    }
+    const A = [[null, null], [null, null]];
+    for (let i = 0; i < 2; i++) {
+      const ik = bdIK(sh, bm.hand[i], 5.0, 5.0, i ? 1 : -1);
+      A[i][0] = ik.J; A[i][1] = ik.E;
+    }
+    const ink = T.txt;
+    for (let pass = 0; pass < 2; pass++) {
+      const w = pass ? 1.8 : 3.8;
+      const c = pass ? ink : ol;
+      for (let i = 0; i < 2; i++) {
+        cap(hip.x, hip.y, L[i][0].x, L[i][0].y, w, c);
+        cap(L[i][0].x, L[i][0].y, L[i][1].x, L[i][1].y, w, c);
+      }
+      cap(hip.x, hip.y, neck.x, neck.y, w, c);
+      for (let i = 0; i < 2; i++) {
+        cap(sh.x, sh.y, A[i][0].x, A[i][0].y, w, c);
+        cap(A[i][0].x, A[i][0].y, A[i][1].x, A[i][1].y, w, c);
+      }
+      if (!pass) dot(head.x, head.y, 4.8, ol);
+    }
+    if (pullHandGrip) {
+      for (let i = 0; i < 2; i++) {
+        dot(bm.hand[i].x, bm.hand[i].y, 1.8, ol);
+        dot(bm.hand[i].x, bm.hand[i].y, 0.95, ink);
+      }
+    }
+    dot(head.x, head.y, 3.5, ink);
+    const hx = head.x, hy = head.y;
+    if (pullBack) {
+      cap(hx - 1.5, hy - 1.85, hx + 1.5, hy - 1.85, 4.7, T.pri);
+      cap(hx - 1.2, hy - 3.3, hx + 1.2, hy - 3.3, 1.0, mixc(COL_WHITE, T.pri, 110));
+      cap(hx - 3.25, hy - 0.15, hx + 3.25, hy - 0.15, 0.85, C565(190, 135, 10));
+      dot(hx, hy - 0.15, 0.58, C565(150, 100, 8));
+      return;
+    }
+    if (pullHatMode === 0) {
+      cap(hx - 1.8, hy - 2.4, hx + 1.8, hy - 2.4, 3.8, T.pri);
+      cap(hx - 4.75, hy - 0.8, hx + 4.75, hy - 0.8, 1.1, T.pri);
+    }
+    const eye = C565(8, 12, 26);
+    const ex = [-1.4, 1.4];
+    if (pullKind === 4) {
+      const ox = pullJugEyeOx, oy = pullJugEyeOy;
+      if (pullJugEyes === 1) {
+        for (let i = 0; i < 2; i++) {
+          const cx = hx + ex[i] + ox * 0.55, cy = hy + 0.9 + oy * 0.55;
+          cap(cx - 0.9, cy + 0.4, cx, cy - 0.5, 0.75, eye);
+          cap(cx, cy - 0.5, cx + 0.9, cy + 0.4, 0.75, eye);
+        }
+      } else if (pullJugEyes === 2) {
+        cap(hx - 2.1, hy + 0.3, hx - 0.9, hy + 1.0, 0.7, eye);
+        cap(hx - 0.9, hy + 1.0, hx - 2.1, hy + 1.7, 0.7, eye);
+        cap(hx + 2.1, hy + 0.3, hx + 0.9, hy + 1.0, 0.7, eye);
+        cap(hx + 0.9, hy + 1.0, hx + 2.1, hy + 1.7, 0.7, eye);
+      } else if (pullJugEyes === 3) {
+        for (let i = 0; i < 2; i++) fillRect(Math.floor(hx + ex[i] + ox * 0.55) - (i ? 0 : 1), Math.floor(hy + 1.2 + oy * 0.45), 2, 1, eye);
+        dot(hx + 1.1, hy + 2.3, 0.5, eye);
+      } else {
+        for (let i = 0; i < 2; i++) fillRect(Math.floor(hx + ex[i] + ox * 0.55) - 0.5, Math.floor(hy + 0.5 + oy * 0.55), 1, 2, eye);
+        dot(hx, hy + 2.4, 0.45, eye);
+      }
+    } else if (pullSmile) {
+      for (let i = 0; i < 2; i++) {
+        const cx = hx + ex[i], cy = hy + 0.9;
+        cap(cx - 1.0, cy + 0.4, cx, cy - 0.6, 0.8, eye);
+        cap(cx, cy - 0.6, cx + 1.0, cy + 0.4, 0.8, eye);
+      }
+      cap(hx - 1.0, hy + 2.1, hx, hy + 2.7, 0.65, eye);
+      cap(hx, hy + 2.7, hx + 1.0, hy + 2.1, 0.65, eye);
+    } else if (bm.eyes === E_CLOSED) {
+      for (let i = 0; i < 2; i++) fillRect(Math.floor(hx + ex[i]) - (i ? 0 : 1), Math.floor(hy + 1.5), 2, 1, eye);
+    } else if (bm.eyes === E_WIDE) {
+      for (let i = 0; i < 2; i++) fillRect(Math.floor(hx + ex[i]) - 0.5, Math.floor(hy + 0.2), 2, 2, eye);
+    } else {
+      for (let i = 0; i < 2; i++) fillRect(Math.floor(hx + ex[i]) - 0.5, Math.floor(hy + 0.5), 1, 2, eye);
+      dot(hx, hy + 2.4, 0.45, eye);
+    }
+    if (pullKind === 3 && pullSpinCover > 0.05) {
+      const r = pullSpinCover;
+      cap(hx - 1.8, hy - 2.0 + 1.9 * r, hx + 1.8, hy - 2.0 + 1.9 * r, 3.8 + 1.2 * r, T.pri);
+      cap(hx - 4.7, hy + 2.1 * r - 0.6, hx + 4.7, hy + 2.1 * r - 0.6, 1.1, C565(225, 165, 15));
+    }
+  }
   function bdDrawMan(ol) {
+    if (pullActive) {
+      if (pullKind === 3 && pullSpinOn) return;
+      drawPullMan(ol);
+      return;
+    }
     if (bm.legs === L_LIE) { bdDrawLying(ol); return; }
     const fr = bdFrame();
     const f = bm.face;
@@ -1965,12 +3945,17 @@ SOFTWARE.
   }
   let bdSun = { rise: -1, set: -1 };
   let bdSunMin = -1;
-  function bdDrawSky(tInfo) {
+  let bdSkyState = { has: false, day: false, x: 0, y: 0 };
+  function bdUpdateSunMoon(tInfo) {
     if (bdSunMin !== tInfo.min) {
       bdSunMin = tInfo.min;
       bdSun = sunToday(tInfo);
     }
-    if (bdSun.rise < 0 || bdSun.set < 0) return;
+    moonX = -99;
+    if (bdSun.rise < 0 || bdSun.set < 0) {
+      bdSkyState = { has: false, day: false, x: 0, y: 0 };
+      return;
+    }
     const now = tInfo.hour * 60 + tInfo.min;
     const rise = bdSun.rise;
     const set = bdSun.set;
@@ -1980,23 +3965,26 @@ SOFTWARE.
     const f = (((now - from + 1440) % 1440) + tInfo.sec / 60) / Math.max(1, span);
     const x = 12 + f * 136;
     const y = 38 - Math.sin(f * PI) * 24;
+    moonX = x;
+    moonY = y;
+    bdSkyState = { has: true, day, x, y };
+  }
+  function bdDrawSky(tInfo) {
+    if (!bdSkyState.has) return;
+    const { day, x, y } = bdSkyState;
     if (day) {
       const c = mixc(C565(255, 214, 120), T.pri, 140);
-      const grad = ctx.createRadialGradient(x + bdOX, y + bdOY, 0.5, x + bdOX, y + bdOY, 8);
+      const grad = ctx.createRadialGradient(x + bdOX, y + bdOY, 0.8, x + bdOX, y + bdOY, 10.5);
       grad.addColorStop(0, css(c, 0.35));
       grad.addColorStop(1, css(c, 0));
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(x + bdOX, y + bdOY, 8, 0, 2 * PI);
+      ctx.arc(x + bdOX, y + bdOY, 10.5, 0, 2 * PI);
       ctx.fill();
-      dot(x, y, 2.4, c);
+      dot(x, y, MOON_R, c);
     } else {
       const ph = moonPhase(tInfo.epochSec);
-      const lit = (1 - Math.cos(ph * 2 * PI)) / 2;
-      const c = C565(222, 226, 238);
-      const sh = bdBg(Math.trunc(y));
-      dot(x, y, 2.6, c);
-      dot(x + (ph < 0.5 ? -1 : 1) * 5.2 * lit, y, 2.7, sh);
+      moonL(x, y, MOON_R, ph, C565(222, 226, 238));
     }
   }
   function bdCloudAt(x, y, sc, col, a) {
@@ -2053,23 +4041,139 @@ SOFTWARE.
     }
   }
 
-  // ── 상단 상태바 (s_pages.h drawStatusBar, Buddy 제외) ────────────────────
+  // ── 상단 상태바 (월~일 요일 줄 + 배터리) ─────────────────────────────────
   function drawStatusBar(tInfo) {
     bdOX = 0; bdOY = 0;
     const sb = mixc(T.card, T.bgTop, 110);
     fillRect(0, 0, W, SB, sb);
     fillRect(0, SB - 1, W, 1, mixc(T.pri, sb, 60));
-    const dayStr = `${DAYS_EN[tInfo.wday]} ${String(tInfo.mday).padStart(2, '0')}`;
-    drawTxt(dayStr, 4, 4, T.pri, 'left', 6.2);
-    const vis = 16;
-    const x0 = 104 - vis * 3;
-    for (let i = 0; i < vis; i++) {
-      const x = x0 + i * 3;
-      if (i === 0) fillRect(x - 1, 6, 3, 4, T.pri);
-      else fillRect(x, 8, 1, 1, T.dim);
+    const G0 = C565(24, 18, 15);
+    const hot = mixc(T.pri, G0, 235);
+    const faint = C565(92, 82, 74);
+    const wkRed = C565(176, 84, 74);
+    const cy = 7.5;
+    const xStart = 9.0;
+    const stepX = 12.2;
+    for (let i = 0; i < 7; i++) {
+      const cx0 = xStart + ((i + 6) % 7) * stepX; // 월요일부터
+      const on = i === tInfo.wday;
+      if (on) dot(cx0, cy, 4.9, hot);
+      const dc = on ? C565(28, 18, 6) : ((i === 0 || i === 6) ? wkRed : faint);
+      drawKoTxt(WDAYS_KO[i], cx0, cy + 0.35, dc, 'center', 5.8, on ? 700 : 600);
     }
     drawBattery();
     bdOX = 0; bdOY = SB;
+  }
+
+  // ── 땅(바닥선 아래): 날짜(왼쪽) + 날씨·온도·지역(오른쪽) ─────────────────
+  function drawWxIcon(nm, ix, y3, night, hot) {
+    const partly = nm === '구름 조금';
+    const fog = nm.indexOf('안개') >= 0 || nm === '연무' || nm === '황사';
+    const cloudy = nm === '흐림' || nm === '구름 많음';
+    const isSnow = nm === '눈' || nm === '진눈깨비';
+    const isStorm = nm === '폭풍' || nm === '천둥번개' || nm === '세찬 소나기';
+    const clear = nm === '맑음';
+    const cl = C565(196, 202, 214);
+    const wa = C565(112, 176, 236);
+    const drawCloudIcon = (cy) => {
+      dot(ix - 2.1, cy + 0.6, 1.5, cl);
+      dot(ix + 0.2, cy - 0.6, 2.2, cl);
+      dot(ix + 2.4, cy + 0.5, 1.6, cl);
+      cap(ix - 2.1, cy + 1.4, ix + 2.4, cy + 1.4, 1.4, cl);
+    };
+    if (clear || partly) {
+      if (!night) {
+        dot(ix, y3, 1.75, hot);
+        for (let i = 0; i < 8; i++) {
+          const a = i * PI * 0.25;
+          cap(ix + Math.cos(a) * 2.9, y3 + Math.sin(a) * 2.9, ix + Math.cos(a) * 3.6, y3 + Math.sin(a) * 3.6, 0.65, hot);
+        }
+      }
+      if (partly) drawCloudIcon(y3 + 1.4);
+    } else if (fog) {
+      for (let i = 0; i < 3; i++) {
+        const q = (i - 1) * 1.7;
+        const o = i & 1;
+        cap(ix - 3.2 + o, y3 + q, ix + 2.5 + o, y3 + q, 0.8, cl);
+      }
+    } else {
+      drawCloudIcon(cloudy ? y3 : y3 - 1.2);
+      if (isSnow) {
+        const qs = [-1.9, 0.2, 2.3];
+        for (let i = 0; i < 3; i++) dot(ix + qs[i], y3 + 2.2 + (i & 1) * 0.8, 0.58, COL_WHITE);
+      } else if (isStorm) {
+        cap(ix + 0.8, y3 + 0.8, ix - 0.4, y3 + 2.3, 0.8, hot);
+        cap(ix - 0.4, y3 + 2.3, ix + 0.7, y3 + 2.3, 0.8, hot);
+        cap(ix + 0.7, y3 + 2.3, ix - 0.4, y3 + 3.9, 0.8, hot);
+      } else if (!cloudy) {
+        const qs = [-1.8, 0.3, 2.4];
+        for (let i = 0; i < 3; i++) cap(ix + qs[i], y3 + 1.9, ix + qs[i] - 0.5, y3 + 3.3, 0.7, wa);
+      }
+    }
+  }
+  function drawGround(t, wx) {
+    fillRect(0, BD_GY, W, 0.9, mixc(T.pri, bdBg(BD_GY), 150));
+    const G0 = C565(24, 18, 15);
+    const hot = mixc(T.pri, G0, 235);
+    const soft = C565(150, 134, 116);
+    const faint = C565(92, 82, 74);
+
+    // 왼쪽: "2027년 1월 1일"
+    const nStr = [String(t.year), String(t.month + 1), String(t.mday)];
+    const uStr = ['년', '월', '일'];
+    const H1 = 7.4;
+    const unitSz = 6.0;
+    const gapU = 1.2;
+    const gapW = 2.8;
+    const y1 = BD_GY + (CH - BD_GY - H1) * 0.5;
+    const uw = measureKoTxt('년', unitSz, 600);
+    let x = 3.5;
+    for (let i = 0; i < 3; i++) {
+      drawGroundSegNum(nStr[i], x, y1, H1, hot);
+      x += segNumW(nStr[i], H1) + gapU;
+      drawKoTxt(uStr[i], x, y1 + H1 - unitSz * 0.42, soft, 'left', unitSz, 600);
+      x += uw + gapW;
+    }
+
+    // 오른쪽: 날씨 그림 · 이름 · 온도 (+ 지역 이름)
+    const isNow = activeSceneKey === 'now' && !bdDemo && !pvOn;
+    const nm = isNow ? (wxNow.temp === null ? '' : wxNow.name) : (WX_NAMES[wx] || '맑음');
+    if (!nm) return;
+
+    const hasTemp = isNow ? wxNow.temp !== null : true;
+    const tempVal = isNow ? wxNow.temp : EXAMPLE_TEMP_C;
+    const region = isNow ? wxPlace.name : '';
+    const elev = solarElevAt(t.hour + t.min / 60, t.yday);
+    const night = elev < 0;
+    const clear = nm === '맑음';
+
+    const H3 = 5.6;
+    const nmSz = 5.8;
+    const rgSz = 4.6;
+    const y3 = region ? BD_GY + 6.8 : BD_GY + (CH - BD_GY) * 0.5;
+    const nw = measureKoTxt(nm, nmSz, 600);
+    const degStr = hasTemp ? String(tempVal) : '';
+    const dw = hasTemp ? segNumW(degStr, H3) + 2.6 : 0;
+    const icW = (clear && night) ? 0 : 9.4;
+    const gapT = hasTemp ? 3.2 : 0;
+    const rightEdge = W - 3.5;
+    let px = rightEdge - (icW + nw + gapT + dw);
+
+    if (icW > 0) {
+      drawWxIcon(nm, px + 3.8, y3, night, hot);
+      px += icW;
+    }
+    drawKoTxt(nm, px, y3 + 0.3, soft, 'left', nmSz, 600);
+    px += nw + gapT;
+    if (hasTemp) {
+      const tc = C565(236, 228, 214);
+      drawGroundSegNum(degStr, px, y3 - H3 * 0.5, H3, tc);
+      px += segNumW(degStr, H3);
+      ringL(px + 1.65, y3 - H3 * 0.5 + 0.45, 0.78, 0.55, tc);
+    }
+    if (region) {
+      drawKoTxt(region, rightEdge, BD_GY + 15.4, faint, 'right', rgSz, 600);
+    }
   }
 
   // ── 시계 제어 상태 ───────────────────────────────────────────────────────
@@ -2220,6 +4324,7 @@ SOFTWARE.
 
   function resetWorkerFresh(t) {
     if (!bdBuilt) { bdSnap(); bdBuilt = true; }
+    pullClearState();
     bm = makeMan();
     bp = makePose();
     bdClear();
@@ -2252,6 +4357,7 @@ SOFTWARE.
     bdDigits(h, m, bdTgt);
     bdSnap();
     bdBuilt = true;
+    pullClearState();
     bdClear();
     bm.carry = false; bm.working = false; bm.run = false;
     bdRelease();
@@ -2301,6 +4407,7 @@ SOFTWARE.
     bdDigits(cur.hour, cur.min, bdTgt);
     bdSnap();
     bdBuilt = true;
+    pullClearState();
     bdClear();
     bm.carry = false; bm.working = false; bm.run = false;
     bdRelease();
@@ -2308,6 +4415,44 @@ SOFTWARE.
     bdKite.on = false; bdPlane.on = false;
     bdSnowD.fill(0); bdSnowY.fill(0);
     for (const d of bdDrops) d.on = false;
+  }
+
+  // 시험용: 주소 끝 #pull=1~4 가 있으면 시작 2초 뒤 바로 실행 (화면 표시 없음)
+  let pullHashKind = 0;
+  let pullHashWait = 0;
+  try {
+    const hm = (typeof location !== 'undefined' && location.hash) ? location.hash.match(/^#pull=([1-4])$/) : null;
+    if (hm) { pullHashKind = Number(hm[1]); pullHashWait = 2.0; }
+  } catch (e) { /* 무시 */ }
+  function debugPullKind(kind) {
+    if (kind === 4) {
+      bdInterrupt();
+      pullClearState();
+      bm.working = false; bm.run = false; bm.carry = false; bm.air = false; bm.h = 0;
+      bm.x = jug.SIDE_X;
+      if (bdKite.on) bdKiteLose();
+      const a = bdMk(A_PULL, F_IDLE);
+      a.d = 1; a.s = 4;
+      bdPush(a);
+      return true;
+    }
+    let foundD = -1;
+    for (let d = 0; d < 4; d++) {
+      if (kind === 1 && isPullZeroSlot(d)) { foundD = d; break; }
+      if (kind === 2 && isPullSevenSlot(d)) { foundD = d; break; }
+      if (kind === 3 && pullSpinDigitAt(d) !== 0) { foundD = d; break; }
+    }
+    if (foundD < 0) return false;
+    bdInterrupt();
+    pullClearState();
+    bm.working = false; bm.run = false; bm.carry = false; bm.air = false; bm.h = 0;
+    bm.x = BD_DX[foundD] + BD_DW * 0.5;
+    scareBirdsOnDigit(foundD);
+    if (bdKite.on) bdKiteLose();
+    const a = bdMk(A_PULL, F_IDLE);
+    a.d = foundD; a.s = kind;
+    bdPush(a);
+    return true;
   }
 
   // ── 상태 업데이트 (그리기와 분리: 보드 속도 흉내 시에도 동작 시간 유지) ─
@@ -2325,6 +4470,7 @@ SOFTWARE.
     }
 
     const { t, secF } = getCurrentTimeInfo();
+    bdSecF = secF;
     bdClock = fmodf(bdClock + dt, (32 * PI) / 5);
     bdMin = t.min;
     bdHour = t.hour;
@@ -2337,12 +4483,27 @@ SOFTWARE.
     }
     const sleepy = isSleepHour(t.hour);
     sndSleepy = sleepy;
-    bdAim(t.epochSec, sleepy);
     if (!bdSeenMs) {
       resetWorkerFresh(t);
     }
     bdSeenMs = simMs || 1;
-    bdUpdate(dt, t.sec, sleepy);
+    if (workerOn) {
+      if (pullHashKind > 0) {
+        pullHashWait -= clamped;
+        if (pullHashWait <= 0) {
+          const k = pullHashKind;
+          pullHashKind = 0;
+          debugPullKind(k);
+        }
+      }
+      bdAim(t.epochSec, sleepy);
+      bdUpdate(dt, t.sec, sleepy);
+    } else {
+      bdGoal = 0;
+      bdPre = false;
+      bdRem = 0;
+      bdSnap();
+    }
     const wx = bdWeather();
     bdWeatherStep(dt, wx);
     return { t, secF, sleepy, wx };
@@ -2373,10 +4534,14 @@ SOFTWARE.
 
     // Builder 영역 (y = SB..H)
     bdOX = 0; bdOY = SB;
+    bdUpdateSunMoon(t);
     const elev = solarElevAt(t.hour + t.min / 60 + t.sec / 3600, t.yday);
     if (elev < -4 || true) {
       const qp = (Math.floor(simMs / 250) * 0.27) % (2 * PI);
       for (const st of bdStars) {
+        const mdx = st.x + 0.5 - moonX;
+        const mdy = st.y + 0.5 - moonY;
+        if (mdx * mdx + mdy * mdy < (MOON_R + 1.0) * (MOON_R + 1.0)) continue;
         const a = 0.25 + 0.3 * Math.sin(qp + st.p * 0.0246);
         fillRect(st.x, st.y, 1, 1, sleepy ? T.sub : COL_WHITE, a);
       }
@@ -2392,12 +4557,8 @@ SOFTWARE.
         bdCloudAt(c.x, c.y, c.s * 0.5, wx >= 2 && wx <= 3 ? C565(150, 160, 178) : COL_WHITE, wx >= 2 && wx <= 3 ? 190 : 120);
       }
     }
-    // 바닥선 및 하단 날짜·온도 예시
-    fillRect(0, BD_GY, W, 1, mixc(T.dim, bdBg(BD_GY - 1), 230));
-    const IY = BD_GY + Math.trunc((CH - BD_GY) / 2) - 3;
-    const dateStr = `${DAYS_EN[t.wday]} ${String(t.mday).padStart(2, '0')} ${MONTHS_EN[t.month]}`;
-    drawTxt(dateStr, 4, IY, T.sub);
-    drawDegText(String(activeSceneKey === 'now' && !bdDemo ? (wxNow.temp === null ? '--' : wxNow.temp) : EXAMPLE_TEMP_C), 156, IY, T.sub);
+    // 바닥선 및 하단 한글 날짜·날씨·온도·지역
+    drawGround(t, wx);
 
     // 상단 AM/PM
     if (!S.h24) drawTxt(t.hour < 12 ? 'AM' : 'PM', 156, 4, T.sub, 'right');
@@ -2410,43 +4571,71 @@ SOFTWARE.
     }
     for (let d = 0; d < 4; d++) {
       for (let s = 0; s < 7; s++) {
-        if (bdSlots[d * 7 + s]) bdSlotBar(d, s, T.pri, true);
+        if (!bdSlots[d * 7 + s]) continue;
+        if (d === pullBarD && s === 0 && pullKind !== 3 && (Math.abs(pullBarAng) >= 1e-4 || Math.abs(pullBarDy) >= 1e-4)) continue;
+        if (d === pullBarD && s === 6 && pullKind === 3 && pullSpinOn) continue;
+        bdSlotBar(d, s, T.pri, true);
       }
     }
-    // 콜론 깜빡임
+    if (pullKind === 3 && pullSpinOn && pullBarD >= 0) {
+      drawPullSpin(false);
+      drawPullSlotBar(pullBarD, 0, pullSpinSag, T.pri, true, 6);
+      drawPullSpin(true);
+    } else if (pullBarD >= 0 && bdSlots[pullBarD * 7] && (Math.abs(pullBarAng) >= 1e-4 || Math.abs(pullBarDy) >= 1e-4)) {
+      drawPullSlotBar(pullBarD, pullBarAng, pullBarDy, T.pri, true, 0);
+    }
+    // 콜론 깜빡임 (저글링 중 제자리에 없는 점은 그리지 않음)
     const on = secF - Math.floor(secF) < 0.5;
-    for (const y of [BD_TOP + 13, BD_TOP + 32]) {
+    if (!(pullJugHide & 1)) {
+      const y = BD_TOP + 13;
+      dot(BD_COLX, y, 2.3, on ? T.pri : mixc(T.pri, bdBg(y), 64));
+    }
+    if (!(pullJugHide & 2)) {
+      const y = BD_TOP + 32;
       dot(BD_COLX, y, 2.3, on ? T.pri : mixc(T.pri, bdBg(y), 64));
     }
     // 크레이트 뒤
     bdDrawCrate(false);
     // 날아가는 막대 & 불꽃 로켓
-    for (const f of bdFly) {
-      if (f.on) bdBarRot(f.x, f.y, f.ang, T.pri, true, bdBg(Math.trunc(f.y)));
-    }
-    for (const r of bdRk) {
-      if (r.on) {
-        dot(r.x, r.y, 1.2, COL_WHITE);
-        cap(r.x, r.y, r.x - r.vx * 0.03, r.y - r.vy * 0.03, 1, r.col);
+    if (workerOn) {
+      for (const f of bdFly) {
+        if (f.on) bdBarRot(f.x, f.y, f.ang, T.pri, true, bdBg(Math.trunc(f.y)));
       }
+      for (const r of bdRk) {
+        if (r.on) {
+          dot(r.x, r.y, 1.2, COL_WHITE);
+          cap(r.x, r.y, r.x - r.vx * 0.03, r.y - r.vy * 0.03, 1, r.col);
+        }
+      }
+      // 인부
+      bdDrawMan(bdBg(Math.trunc(BD_GY - bm.h - 12)));
     }
-    // 인부
-    bdDrawMan(bdBg(Math.trunc(BD_GY - bm.h - 12)));
     // 크레이트 앞, 날씨, 연·종이비행기·새
     bdDrawCrate(true, t.sec);
     bdDrawWeather(wx);
-    bdDrawAir(sleepy);
-    // 파티클
-    for (const p of bdP) {
-      if (!p.k) continue;
-      const a = 1 - p.t / p.life;
-      const px = Math.trunc(p.x), py = Math.trunc(p.y);
-      if (p.k === 1) fillRect(px, py, 1, 1, p.col, a);
-      else if (p.k === 2) dot(p.x, p.y, 0.6 + p.t * 3, mixc(T.sub, bdBg(py), Math.trunc(a * 128)));
-      else if (p.k === 4) fillRect(px, py, 1, 1, C565(190, 215, 255), a * (220 / 255));
-      else if (p.k === 5) fillRect(px, py, 1 + Math.trunc(1.5 * Math.abs(Math.cos(p.t * 7 + p.vx))), 1, p.col);
-      else drawTxt('Z', px, py, mixc(T.sub, bdBg(py), Math.trunc(Math.min(1, a * 1.5) * 255)));
+    if (workerOn) {
+      bdDrawAir(sleepy);
+      // 파티클
+      for (const p of bdP) {
+        if (!p.k) continue;
+        const a = 1 - p.t / p.life;
+        const px = Math.trunc(p.x), py = Math.trunc(p.y);
+        if (p.k === 1) fillRect(px, py, 1, 1, p.col, a);
+        else if (p.k === 2) dot(p.x, p.y, 0.6 + p.t * 3, mixc(T.sub, bdBg(py), Math.trunc(a * 128)));
+        else if (p.k === 4) fillRect(px, py, 1, 1, C565(190, 215, 255), a * (220 / 255));
+        else if (p.k === 5) fillRect(px, py, 1 + Math.trunc(1.5 * Math.abs(Math.cos(p.t * 7 + p.vx))), 1, p.col);
+        else drawTxt('Z', px, py, mixc(T.sub, bdBg(py), Math.trunc(Math.min(1, a * 1.5) * 255)));
+      }
     }
+    // 철봉 체조 효과 (튀는 안전모·숫자 1/2/3·별·입김·땀·쌍점 저글링)
+    drawPullJuggle();
+    if (pullHatMode === 1 || pullHatMode === 2) {
+      drawPullHelmet(pullHatX, pullHatY, pullHatAng, C565(8, 9, 14));
+    }
+    drawPullCount();
+    drawPullStars();
+    drawPullFx();
+    drawPullJuggleFx();
 
     ctx.restore();
   }
@@ -2483,8 +4672,38 @@ SOFTWARE.
     }
   }
 
+  function setWorkerOn(v) {
+    const next = !!v;
+    if (next === workerOn) return;
+    workerOn = next;
+    pullClearState(); // 운동 중에 꺼도 쌍점·막대가 제자리로
+    const cur = getCurrentTimeInfo().t;
+    bdGoal = 0;
+    bdPre = false;
+    bdRem = 0;
+    bdDigits(cur.hour, cur.min, bdTgt);
+    bdSnap();
+    bdBuilt = true;
+    bdClear();
+    bm.carry = false; bm.working = false; bm.run = false;
+    bdRelease();
+    for (const f of bdFly) f.on = false;
+    for (const r of bdRk) r.on = false;
+    for (const p of bdP) p.k = 0;
+    if (workerOn) {
+      resetWorkerFresh(cur);
+      bdSeenMs = simMs || 1;
+    } else {
+      for (const b of bdBirds) { b.st = B_AWAY; b.wait = 20; }
+      bdKite.on = false; bdKite.lost = false; bdKite.reel = false;
+      bdPlane.on = false;
+    }
+    drawAccum = 1;
+  }
+
   if (canvas) {
     canvas.addEventListener('click', () => {
+      if (!workerOn) return;
       bdTap();
       if (statusText) statusText.textContent = '인부를 톡 쳤습니다!';
     });
@@ -2628,6 +4847,16 @@ SOFTWARE.
       try { localStorage.setItem('worker-sec', secOn ? '1' : '0'); } catch (e) { /* 저장 못 해도 동작 */ }
     });
   }
+  const btnWorker = document.getElementById('btnWorker');
+  if (btnWorker) {
+    const showWorker = () => { btnWorker.textContent = '일꾼: ' + (workerOn ? '있음' : '없음'); btnWorker.classList.toggle('active', workerOn); };
+    showWorker();
+    btnWorker.addEventListener('click', () => {
+      setWorkerOn(!workerOn);
+      showWorker();
+      try { localStorage.setItem('worker-on', workerOn ? '1' : '0'); } catch (e) { /* 저장 못 해도 동작 */ }
+    });
+  }
   if (btnVol) btnVol.addEventListener('click', () => {
     sndVol = (sndVol + 1) % 3;
     sfx('hello');
@@ -2730,6 +4959,7 @@ SOFTWARE.
       drawBuilder,
       bdTap,
       setOnTime: (v) => { onTime = v; }, goal: () => [bdGoal, bdRem, bdFakeT],
+      setWorkerOn, isWorkerOn: () => workerOn,
       setH24: (v) => { S.h24 = !!v; },
       setScale: (v) => { bdScale = v; },
       setSleep: (a, b) => { slpFrom = a; slpTo = b; }, isSleepHour, asleep: () => !!(baOn && ba.type === A_SLEEP), sleepSet: () => [slpFrom, slpTo],
